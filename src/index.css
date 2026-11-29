@@ -124,6 +124,34 @@
     color: var(--foreground);
     font-variant-numeric: tabular-nums;
   }
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes pillow-toast-in {
+      from {
+        opacity: 0;
+        transform: translate3d(0, 12px, 0) scale(0.98);
+      }
+      to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+    }
+    @keyframes pillow-toast-out {
+      from {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+      to {
+        opacity: 0;
+        transform: translate3d(0, 8px, 0) scale(0.98);
+      }
+    }
+    .pillow-toast[data-state='open'] {
+      animation: pillow-toast-in 180ms var(--ease-out) forwards;
+    }
+    .pillow-toast[data-state='closed'] {
+      animation: pillow-toast-out 140ms var(--ease-out) forwards;
+    }
+  }
 }
 
 @layer base {

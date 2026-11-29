@@ -64,6 +64,7 @@ import {
 } from './types/job';
 import { DEFAULT_LAYOUT_ID, normalizeLayoutId } from './layouts/registry';
 import { Dialog, DialogContent } from './components/ui/dialog';
+import { Toaster } from './components/ui/toaster';
 import { User } from '@supabase/supabase-js';
 import { IconAlertTriangle as AlertTriangle, IconLoader2 as Loader2 } from '@tabler/icons-react';
 
@@ -1918,6 +1919,8 @@ export function App() {
           />
         </DialogContent>
       </Dialog>
+
+      <Toaster />
     </>
   );
 }

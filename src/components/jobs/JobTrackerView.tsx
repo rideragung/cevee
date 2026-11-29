@@ -2,6 +2,7 @@ import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useSt
 import {
   IconAlertCircle as AlertCircle,
   IconArchive as Archive,
+  IconArrowBackUp as UndoIcon,
   IconArrowLeft as ArrowLeft,
   IconArrowsSort as ArrowUpDown,
   IconCalendar as Calendar,
@@ -63,6 +64,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
+import { ToastAction } from '@/components/ui/toast';
+import { useToast } from '@/components/ui/use-toast';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -103,6 +106,9 @@ const JOB_SORT_STORAGE_KEY = 'cevee.jobs.sort';
 const JOB_VIEW_MODES: readonly JobViewMode[] = ['board', 'list'];
 const JOB_SORT_KEYS: readonly JobSortKey[] = ['updated', 'applied', 'company'];
 const EMPTY_JOBS: JobApplication[] = [];
+
+const getStageDisplayLabel = (status: JobStatus, step?: JobProgressStage): string =>
+  step ? JOB_PROGRESS_STAGE_LABELS[step] : JOB_STATUS_LABELS[status];
 
 let emptyDragCanvas: HTMLCanvasElement | null = null;
 const getEmptyDragCanvas = (): HTMLCanvasElement | null => {
@@ -725,40 +731,144 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [isDraggingWithFilter, setIsDraggingWithFilter] = useState(false);
   const [dragOverStatus, setDragOverStatus] = useState<ActiveJobStatus | null>(null);
-  const [lastArchived, setLastArchived] = useState<{
-    id: string;
-    label: string;
-    prevStatus: ActiveJobStatus;
-    prevProgressStage?: JobProgressStage;
-  } | null>(null);
+  const { toast, dismiss } = useToast();
+  const activeToastRef = useRef<{ id: string; jobId: string } | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
   const statusFilterRef = useRef(statusFilter);
   statusFilterRef.current = statusFilter;
+  const progressFilterRef = useRef(filters.progressStage);
+  progressFilterRef.current = filters.progressStage;
+  const showArchivedViewRef = useRef(showArchivedView);
+  showArchivedViewRef.current = showArchivedView;
 
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [focusField, setFocusField] = useState<'resume' | 'schedule'>();
-  const [moveNotice, setMoveNotice] = useState<{ id: string; text: string } | null>(null);
+
+  const openEditModal = useCallback(
+    (job: JobApplication, field?: 'resume' | 'schedule') => {
+      setFocusField(field);
+      setEditingJob(job);
+      setDefaultFormStatus(job.status === 'archived' ? 'applied' : job.status);
+      setIsFormOpen(true);
+    },
+    []
+  );
+
+  useEffect(() => {
+    const active = activeToastRef.current;
+    if (active && !jobs.some((j) => j.id === active.jobId)) {
+      dismiss(active.id);
+      activeToastRef.current = null;
+    }
+  }, [jobs, dismiss]);
+
+  const showUndoToast = useCallback(
+    ({
+      job,
+      description,
+      undoAnnouncement,
+      showViewCard = false,
+    }: {
+      job: JobApplication;
+      description: React.ReactNode;
+      undoAnnouncement: string;
+      showViewCard?: boolean;
+    }) => {
+      const { id: jobId, status: prevStatus, progressStage: prevProgressStage } = job;
+      let undone = false;
+      setLiveAnnouncement('');
+
+      const handleUndo = () => {
+        if (undone) return;
+        undone = true;
+        onUpdateJobStatus(jobId, prevStatus, prevProgressStage);
+        setLiveAnnouncement(undoAnnouncement);
+        activeToastRef.current = null;
+        requestAnimationFrame(() =>
+          (document.getElementById(`move-${jobId}`) ?? headingRef.current)?.focus()
+        );
+      };
+
+      const instance = toast({
+        duration: 6000,
+        description,
+        action: (
+          <>
+            {showViewCard && (
+              <Button
+                id="view-moved-job"
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  instance.dismiss();
+                  activeToastRef.current = null;
+                  const moved = jobsRef.current.find((j) => j.id === jobId);
+                  if (moved) openEditModal(moved);
+                }}
+                className="relative h-8 px-2.5 text-xs font-semibold text-primary after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-['']"
+              >
+                View card
+              </Button>
+            )}
+            <ToastAction altText={undoAnnouncement} onClick={handleUndo}>
+              <UndoIcon className="size-3.5" aria-hidden="true" />
+              <span>Undo</span>
+            </ToastAction>
+          </>
+        ),
+      });
+
+      activeToastRef.current = { id: instance.id, jobId };
+    },
+    [onUpdateJobStatus, openEditModal, toast]
+  );
+
   const moveJob = useCallback(
     (job: JobApplication, status: ActiveJobStatus, step?: JobProgressStage) => {
       if (job.status === status && job.progressStage === step) return;
+      const targetLabel = getStageDisplayLabel(status, step);
+      const prevLabel = getStageDisplayLabel(job.status, job.progressStage);
+      const isRestore = job.status === 'archived';
+      const isSameColumnStepUpdate = !isRestore && job.status === status;
+      const verb = isRestore ? 'Restored' : isSameColumnStepUpdate ? 'Updated' : 'Moved';
+      const undoAnnouncement = isRestore
+        ? `Returned ${job.role} at ${job.company} to Archived.`
+        : isSameColumnStepUpdate
+          ? `Reverted ${job.role} at ${job.company} to ${prevLabel}.`
+          : `Moved ${job.role} at ${job.company} back to ${prevLabel}.`;
+
+      const hiddenByStageFilter =
+        !isRestore &&
+        !showArchivedViewRef.current &&
+        ((statusFilterRef.current !== 'all' && statusFilterRef.current !== status) ||
+          (status === 'on_progress' &&
+            progressFilterRef.current !== 'all' &&
+            progressFilterRef.current !== step));
+
       onUpdateJobStatus(job.id, status, step);
-      setMoveNotice({
-        id: job.id,
-        text: `${job.role} at ${job.company}: ${
-          step ? JOB_PROGRESS_STAGE_LABELS[step] : JOB_STATUS_LABELS[status]
-        }.`,
+      showUndoToast({
+        job,
+        description: (
+          <>
+            {verb}{' '}
+            <span className="font-semibold">
+              {job.role} at {job.company}
+            </span>{' '}
+            to {targetLabel}
+          </>
+        ),
+        undoAnnouncement,
+        showViewCard: hiddenByStageFilter,
       });
       requestAnimationFrame(() =>
-        (
-          document.getElementById(`move-${job.id}`) ??
-          document.getElementById('view-moved-job') ??
-          headingRef.current
-        )?.focus()
+        (document.getElementById(`move-${job.id}`) ?? headingRef.current)?.focus()
       );
     },
-    [onUpdateJobStatus]
+    [onUpdateJobStatus, showUndoToast]
   );
 
   useEffect(() => {
@@ -927,40 +1037,40 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
     setIsFormOpen(true);
   }, []);
 
-  const openEditModal = useCallback(
-    (job: JobApplication, field?: 'resume' | 'schedule') => {
-      setFocusField(field);
-      setEditingJob(job);
-      setDefaultFormStatus(job.status === 'archived' ? 'applied' : job.status);
-      setIsFormOpen(true);
-    },
-    []
-  );
+  const hasMobileActionBar = !showArchivedView && activeJobs.length > 0;
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (hasMobileActionBar) {
+      document.documentElement.style.setProperty('--toast-bottom', '5rem');
+    } else {
+      document.documentElement.style.removeProperty('--toast-bottom');
+    }
+    return () => {
+      document.documentElement.style.removeProperty('--toast-bottom');
+    };
+  }, [hasMobileActionBar]);
 
   const handleArchiveJob = useCallback(
     (job: JobApplication) => {
-      setMoveNotice(null);
       if (job.status === 'archived') return;
-      setLastArchived({
-        id: job.id,
-        label: `${job.role} at ${job.company}`,
-        prevStatus: job.status,
-        prevProgressStage: job.progressStage,
-      });
+      const prevLabel = getStageDisplayLabel(job.status, job.progressStage);
       onUpdateJobStatus(job.id, 'archived');
+      showUndoToast({
+        job,
+        description: (
+          <>
+            Archived{' '}
+            <span className="font-semibold">
+              {job.role} at {job.company}
+            </span>
+          </>
+        ),
+        undoAnnouncement: `Restored ${job.role} at ${job.company} to ${prevLabel}.`,
+      });
+      requestAnimationFrame(() => headingRef.current?.focus());
     },
-    [onUpdateJobStatus]
+    [onUpdateJobStatus, showUndoToast]
   );
-
-  const handleUndoArchive = useCallback(() => {
-    if (!lastArchived) return;
-    onUpdateJobStatus(
-      lastArchived.id,
-      lastArchived.prevStatus,
-      lastArchived.prevProgressStage
-    );
-    setLastArchived(null);
-  }, [lastArchived, onUpdateJobStatus]);
 
   const cleanupDragVisuals = useCallback(() => {
     if (dragCleanupRef.current) {
@@ -1301,49 +1411,11 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
         )}
       </div>
 
-      {/* Polite Status Region: Archive Undo Banner */}
-      <div role="status" aria-live="polite">
-        {lastArchived && archivedJobs.some(j => j.id === lastArchived.id) && !showArchivedView && (
-          <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5 text-xs shadow-2xs">
-            <span className="text-foreground truncate">
-              Archived <span className="font-semibold">{lastArchived.label}</span>.
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={handleUndoArchive}
-                className="h-7 px-2.5 text-xs font-semibold"
-              >
-                Undo
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={() => setLastArchived(null)}
-                aria-label="Dismiss archive notice"
-                className="size-7 text-muted-foreground hover:text-foreground"
-              >
-                <X className="size-3.5" />
-              </Button>
-            </div>
-          </div>
-        )}
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
       </div>
 
       {syncNotice}
-      <div role="status" aria-live="polite">
-        {moveNotice && jobs.some(j => j.id === moveNotice.id) && <div className="mb-3 flex items-center gap-3 text-sm">
-          <span>{moveNotice.text}</span>
-          {!visibleActiveJobs.some(j => j.id === moveNotice.id) && <button id="view-moved-job" className="font-semibold text-primary" onClick={() => {
-            const moved = jobs.find(j => j.id === moveNotice.id);
-            if (moved) openEditModal(moved);
-          }}>View card</button>}
-          <Button size="icon" variant="ghost" aria-label="Dismiss stage update" onClick={() => setMoveNotice(null)}><X className="size-4" /></Button>
-        </div>}
-      </div>
 
       {showArchivedView ? (
         archivedJobs.length === 0 ? (
