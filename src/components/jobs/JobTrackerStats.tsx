@@ -19,7 +19,7 @@ export interface JobPipelineStats {
 
 interface JobTrackerStatsProps {
   stats: JobPipelineStats;
-  jobs: JobApplication[];
+  historyJobs: JobApplication[];
   activeFilter: ActiveJobStatus | 'all';
   onFilterChange: (nextFilter: ActiveJobStatus | 'all') => void;
   selectedDate: string | null;
@@ -32,10 +32,16 @@ interface HeatmapDay {
   iso: string;
   label: string;
   count: number;
+  archivedCount: number;
   level: 0 | 1 | 2 | 3 | 4;
   inYear: boolean;
   isFuture: boolean;
 }
+
+const formatDayCount = ({ count, archivedCount }: HeatmapDay) => {
+  const total = `${count} ${count === 1 ? 'application' : 'applications'}`;
+  return archivedCount > 0 ? `${total} · ${archivedCount} archived` : total;
+};
 
 const MONTH_NAMES = [
   'Jan',
@@ -96,7 +102,7 @@ interface HeatmapGridProps {
   selectedDate: string | null;
   activeTabIso: string | null;
   gridRef: React.RefObject<HTMLDivElement>;
-  onHoverDay: (day: HeatmapDay | null) => void;
+  onHoverDay: (iso: string | null) => void;
   onFocusDay: (day: HeatmapDay) => void;
   onKeyDownCell: (event: React.KeyboardEvent<HTMLButtonElement>, iso: string) => void;
   onSelectDay: (day: HeatmapDay) => void;
@@ -151,7 +157,7 @@ const HeatmapGrid = React.memo<HeatmapGridProps>(
             className="grid gap-[2.5px]"
             style={{ gridTemplateColumns: `repeat(${weeks.length}, minmax(0, 1fr))` }}
             role="grid"
-            aria-label={`Daily job applications in ${selectedYear}. Use arrow keys to move across days and Enter to filter.`}
+            aria-label={`Application history in ${selectedYear}, including archived applications. Use arrow keys to move across days and Enter to select a date.`}
             onMouseLeave={() => onHoverDay(null)}
           >
             {weeks.map((week, weekIdx) => (
@@ -178,8 +184,7 @@ const HeatmapGrid = React.memo<HeatmapGridProps>(
                     );
                   }
 
-                  const countText =
-                    day.count === 1 ? '1 application' : `${day.count} applications`;
+                  const countText = formatDayCount(day);
                   const isLocked = selectedDate === day.iso;
                   const isTabStop = activeTabIso === day.iso;
 
@@ -193,7 +198,7 @@ const HeatmapGrid = React.memo<HeatmapGridProps>(
                       aria-pressed={isLocked}
                       aria-label={`${day.label}: ${countText}`}
                       title={`${day.label}: ${countText}`}
-                      onMouseEnter={() => onHoverDay(day)}
+                      onMouseEnter={() => onHoverDay(day.iso)}
                       onFocus={() => onFocusDay(day)}
                       onBlur={() => onHoverDay(null)}
                       onKeyDown={(e) => onKeyDownCell(e, day.iso)}
@@ -220,7 +225,7 @@ HeatmapGrid.displayName = 'HeatmapGrid';
 
 export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
   stats,
-  jobs,
+  historyJobs,
   activeFilter,
   onFilterChange,
   selectedDate,
@@ -238,7 +243,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
     () => selectedYearFilter ?? (selectedDate ? Number(selectedDate.slice(0, 4)) : currentYear)
   );
   const [hoveredStage, setHoveredStage] = useState<ActiveJobStatus | null>(null);
-  const [hoveredDay, setHoveredDay] = useState<HeatmapDay | null>(null);
+  const [hoveredIso, setHoveredIso] = useState<string | null>(null);
   const [focusedIso, setFocusedIso] = useState<string | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
 
@@ -303,23 +308,27 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
   } = useMemo(() => {
     const scopedJobs =
       activeFilter === 'all'
-        ? jobs
-        : jobs.filter((job) => job.status === activeFilter);
+        ? historyJobs
+        : historyJobs.filter((job) =>
+            (job.status === 'archived' ? job.archivedFrom : job.status) === activeFilter
+          );
 
-    const countsByDate = new Map<string, number>();
+    const countsByDate = new Map<string, { total: number; archived: number }>();
+    const todayIso = toLocalIsoDate(todayDate);
     let totalInYear = 0;
 
     for (const job of scopedJobs) {
       const rawDate = (job.appliedDate || job.createdAt || '').slice(0, 10);
-      if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
-        countsByDate.set(rawDate, (countsByDate.get(rawDate) ?? 0) + 1);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate) && rawDate <= todayIso) {
+        const counts = countsByDate.get(rawDate) ?? { total: 0, archived: 0 };
+        counts.total += 1;
+        if (job.status === 'archived') counts.archived += 1;
+        countsByDate.set(rawDate, counts);
         if (rawDate.startsWith(`${selectedYear}-`)) {
           totalInYear += 1;
         }
       }
     }
-
-    const todayIso = toLocalIsoDate(todayDate);
 
     const jan1 = new Date(selectedYear, 0, 1);
     const dec31 = new Date(selectedYear, 11, 31);
@@ -346,7 +355,8 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
         const inYear = dt.getFullYear() === selectedYear;
         const iso = toLocalIsoDate(dt);
         const isFuture = iso > todayIso;
-        const count = inYear && !isFuture ? countsByDate.get(iso) ?? 0 : 0;
+        const counts = inYear && !isFuture ? countsByDate.get(iso) : undefined;
+        const count = counts?.total ?? 0;
 
         if (inYear && dt.getDate() === 1 && monthLabels[w] === undefined) {
           monthLabels[w] = MONTH_NAMES[dt.getMonth()];
@@ -356,6 +366,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
           iso,
           label: formatFullDate(dt),
           count,
+          archivedCount: counts?.archived ?? 0,
           level: getHeatLevel(count),
           inYear,
           isFuture,
@@ -383,7 +394,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
       dayLookup: lookup,
       defaultTabIso: fallbackIso,
     };
-  }, [jobs, activeFilter, selectedYear, todayDate]);
+  }, [historyJobs, activeFilter, selectedYear, todayDate]);
 
   const activeTabIso =
     (focusedIso && dayLookup.has(focusedIso) ? focusedIso : null) ??
@@ -391,6 +402,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
     defaultTabIso;
 
   const selectedDayObj = selectedDate ? dayLookup.get(selectedDate) ?? null : null;
+  const detailDay = (hoveredIso ? dayLookup.get(hoveredIso) : undefined) ?? selectedDayObj;
   const selectedDateValue = useMemo(
     () => (selectedDate ? parseIsoToLocalDate(selectedDate) : undefined),
     [selectedDate]
@@ -400,7 +412,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
     const currentYear = todayDate.getFullYear();
     let earliestDataYear = currentYear;
 
-    for (const job of jobs) {
+    for (const job of historyJobs) {
       const rawYear = Number((job.appliedDate || job.createdAt || '').slice(0, 4));
       if (Number.isFinite(rawYear) && rawYear >= 2000 && rawYear < earliestDataYear) {
         earliestDataYear = rawYear;
@@ -417,7 +429,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
       list.push(year);
     }
     return list;
-  }, [jobs, todayDate]);
+  }, [historyJobs, todayDate]);
 
   const formattedSelectedDate = useMemo(() => {
     if (!selectedDate) return null;
@@ -445,7 +457,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
 
   const handleFocusDay = useCallback((day: HeatmapDay) => {
     setFocusedIso(day.iso);
-    setHoveredDay(day);
+    setHoveredIso(day.iso);
   }, []);
 
   const handleDatePickerChange = useCallback(
@@ -456,7 +468,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
       }
       const iso = toLocalIsoDate(nextDate);
       setSelectedYear(nextDate.getFullYear());
-      setHoveredDay(null);
+      setHoveredIso(null);
       setFocusedIso(iso);
       onDateFilterChange(iso);
     },
@@ -467,7 +479,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
     (year: number | null) => {
       if (year !== null) {
         setSelectedYear(year);
-        setHoveredDay(null);
+        setHoveredIso(null);
         setFocusedIso(null);
       }
       onYearFilterChange(year);
@@ -492,14 +504,13 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
         event.preventDefault();
         const targetIso = selectableIsos[nextIdx];
         setFocusedIso(targetIso);
-        const targetDay = dayLookup.get(targetIso) ?? null;
-        setHoveredDay(targetDay);
+        setHoveredIso(targetIso);
         gridRef.current
           ?.querySelector<HTMLButtonElement>(`button[data-iso="${targetIso}"]`)
           ?.focus();
       }
     },
-    [selectableIsos, dayLookup]
+    [selectableIsos]
   );
 
   const applicationCount = `${yearTotal} ${yearTotal === 1 ? 'application' : 'applications'}`;
@@ -508,12 +519,15 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
     : applicationCount;
 
   return (
-    <div className="mb-4 grid grid-cols-1 gap-2 sm:mb-6 sm:gap-3 lg:grid-cols-[288px_minmax(0,1fr)] items-stretch">
+    <div className={cn(
+      'mb-4 grid grid-cols-1 items-stretch gap-2 sm:mb-6 sm:gap-3',
+      stats.total > 0 && 'lg:grid-cols-[288px_minmax(0,1fr)]'
+    )}>
       {/* Left Card: Applications by stage + Studio Plan Donut */}
-      <Card className="rounded-2xl border border-border bg-card p-4 shadow-2xs flex flex-col justify-between min-w-0">
+      {stats.total > 0 && <Card className="rounded-2xl border border-border bg-card p-4 shadow-2xs flex flex-col justify-between min-w-0">
         <div className="mb-3 flex min-h-8 items-center justify-between gap-2">
           <span className="text-xs font-semibold text-foreground">
-            Applications by stage
+            Active applications by stage
           </span>
         </div>
 
@@ -527,7 +541,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
             hoveredKey={hoveredStage}
             onHoverChange={setHoveredStage}
             onSelect={handleToggleStage}
-            ariaLabel={`Applications by stage: ${stats.total} total (${stats.applied} applied, ${stats.onProgress} in progress, ${stats.offering} offer, ${stats.rejected} rejected)`}
+            ariaLabel={`Active applications by stage: ${stats.total} total (${stats.applied} applied, ${stats.onProgress} in progress, ${stats.offering} offer, ${stats.rejected} rejected)`}
           />
 
           {/* 4 Clickable Stage Filter Rows (Solid Bullets) */}
@@ -593,18 +607,17 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
             <span>Select a stage to filter</span>
           )}
         </div>
-      </Card>
+      </Card>}
 
       {/* Right Card: Full-Year Jan to Dec Daily Applications Heatmap */}
       <Card className="rounded-2xl border border-border bg-card p-4 shadow-2xs flex flex-col justify-between min-w-0">
         <div className="mb-3 flex min-h-8 flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="text-xs font-semibold text-foreground">
-              Daily applications
-            </span>
-            <span className="truncate text-[11px] text-muted-foreground tabular-nums">
-              {yearCountLabel}
-            </span>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <h2 className="text-xs font-semibold text-foreground">Application history</h2>
+              <span className="text-xs text-muted-foreground tabular-nums">{yearCountLabel}</span>
+            </div>
+            <p className="text-xs text-muted-foreground">Includes archived applications.</p>
           </div>
 
           <DatePicker
@@ -622,7 +635,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
                 ? `${formattedSelectedDate}. Change date or year filter`
                 : selectedYearFilter !== null
                   ? `${selectedYearFilter}. Change year or date filter`
-                  : 'Pick date or year to filter applications'
+                  : 'Pick a date or year'
             }
           />
         </div>
@@ -635,7 +648,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
           selectedDate={selectedDate}
           activeTabIso={activeTabIso}
           gridRef={gridRef}
-          onHoverDay={setHoveredDay}
+          onHoverDay={setHoveredIso}
           onFocusDay={handleFocusDay}
           onKeyDownCell={handleGridKeyDown}
           onSelectDay={handleSelectDay}
@@ -648,18 +661,10 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
             aria-live="polite"
             className="flex items-center gap-2 min-w-0 tabular-nums"
           >
-            {hoveredDay ? (
-              <span className="truncate">
-                <span className="font-semibold text-foreground">{hoveredDay.label}</span>
-                {': '}
-                {hoveredDay.count === 1
-                  ? '1 application'
-                  : `${hoveredDay.count} applications`}
-              </span>
-            ) : selectedDayObj ? (
-              <span className="truncate">
-                <span className="font-semibold text-foreground">{selectedDayObj.label}</span>
-                {`: ${selectedDayObj.count} ${selectedDayObj.count === 1 ? 'application' : 'applications'}`}
+            {detailDay ? (
+              <span>
+                <span className="font-semibold text-foreground">{detailDay.label}</span>
+                {`: ${formatDayCount(detailDay)}`}
               </span>
             ) : null}
           </div>

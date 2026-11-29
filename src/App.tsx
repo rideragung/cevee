@@ -1137,7 +1137,8 @@ export function App() {
     }
 
     const now = new Date().toISOString();
-    const shouldStampAppliedDate = !existing.appliedDate && nextStatus !== 'archived';
+    const shouldStampAppliedDate =
+      !existing.appliedDate && existing.status !== 'archived' && nextStatus !== 'archived';
 
     const updatedJob: JobApplication = {
       ...existing,

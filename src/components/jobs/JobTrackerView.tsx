@@ -1371,12 +1371,13 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
                 className="text-2xl font-bold tracking-tight text-foreground focus:outline-none"
               >
                 Job tracker
-                <span className="ml-2 text-lg font-normal text-muted-foreground tabular-nums" aria-live="polite">
-                  {hasActiveFilters
-                    ? `(${visibleActiveJobs.length} of ${activeJobs.length})`
-                    : `(${activeJobs.length})`}
-                </span>
               </h1>
+              <p className="mt-1 text-sm text-muted-foreground tabular-nums" aria-live="polite">
+                {hasActiveFilters && activeJobs.length > 0
+                  ? `${visibleActiveJobs.length} of ${activeJobs.length}`
+                  : activeJobs.length}{' '}
+                active {activeJobs.length === 1 ? 'application' : 'applications'}
+              </p>
             </>
           )}
         </div>
@@ -1416,6 +1417,19 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
       </div>
 
       {syncNotice}
+
+      {!showArchivedView && jobs.length > 0 && (
+        <JobTrackerStats
+          stats={stats}
+          historyJobs={jobs}
+          activeFilter={activeJobs.length > 0 ? statusFilter : 'all'}
+          onFilterChange={handleStatsFilterChange}
+          selectedDate={dateFilter}
+          onDateFilterChange={handleDateFilterChange}
+          selectedYearFilter={yearFilter}
+          onYearFilterChange={handleYearFilterChange}
+        />
+      )}
 
       {showArchivedView ? (
         archivedJobs.length === 0 ? (
@@ -1635,37 +1649,23 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
           </>
         )
       ) : activeJobs.length === 0 ? (
-        <div className="space-y-4">
+        archivedJobs.length === 0 ? (
           <JobEmptyState onCreateJob={() => openCreateModal('applied')} />
-          {archivedJobs.length > 0 && (
-            <div className="text-center">
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => switchArchivedView(true)}
-                className="gap-2 text-xs"
-              >
-                <Archive className="size-3.5 text-muted-foreground" />
-                <span>View archived applications ({archivedJobs.length})</span>
+        ) : (
+          <Card className="px-6 py-8 text-center">
+            <h2 className="text-sm font-semibold text-foreground">All applications are archived</h2>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <Button type="button" variant="secondary" className="min-h-11" onClick={() => switchArchivedView(true)}>
+                View archive
+              </Button>
+              <Button type="button" className="min-h-11" onClick={() => openCreateModal('applied')}>
+                Add application
               </Button>
             </div>
-          )}
-        </div>
+          </Card>
+        )
       ) : (
         <>
-
-          {/* Toolbar */}
-          <JobTrackerStats
-            stats={stats}
-            jobs={activeJobs}
-            activeFilter={statusFilter}
-            onFilterChange={handleStatsFilterChange}
-            selectedDate={dateFilter}
-            onDateFilterChange={handleDateFilterChange}
-            selectedYearFilter={yearFilter}
-            onYearFilterChange={handleYearFilterChange}
-          />
           <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-3">
             <div className="relative w-full sm:flex-1 sm:min-w-0">
               <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground size-4" />
@@ -1839,7 +1839,7 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
                 <Search className="size-4" />
               </div>
               <p className="text-sm font-semibold text-foreground break-words">
-                No applications match your filter
+                No active applications match your filters
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
                 Clear your search or reset filters to see more applications.
