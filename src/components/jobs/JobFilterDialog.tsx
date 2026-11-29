@@ -40,7 +40,7 @@ interface JobFilterDialogProps {
   resultCount: number;
 }
 
-export const JobFilterDialog: React.FC<JobFilterDialogProps> = ({
+export const JobFilterDialog: React.FC<JobFilterDialogProps> = React.memo(({
   isOpen,
   onClose,
   filters,
@@ -51,6 +51,8 @@ export const JobFilterDialog: React.FC<JobFilterDialogProps> = ({
   activeCount,
   resultCount,
 }) => {
+  if (!isOpen) return null;
+
   const canFilterStep = filters.status === 'all' || filters.status === 'on_progress';
 
   const setStatus = (nextStatus: ActiveJobStatus | 'all') => {
@@ -378,4 +380,5 @@ export const JobFilterDialog: React.FC<JobFilterDialogProps> = ({
       </DialogContent>
     </Dialog>
   );
-};
+});
+JobFilterDialog.displayName = 'JobFilterDialog';

@@ -1,7 +1,7 @@
 # Software Requirements Specification (SRS)
 # Project: Cevee (Personal CV Generator)
 
-**Dokumen Versi:** 1.46.0  
+**Dokumen Versi:** 1.48.0  
 **Status:** Approved  
 **Model Operasional:** 100% Free-Tier (Zero Cost)  
 **Target Platform:** Web (Responsive: Desktop, Tablet & Mobile)  
@@ -702,6 +702,24 @@ export interface ResumeDocument {
 ---
 
 ## 7. RIWAYAT VERSI (CHANGELOG)
+
+### 1.48.0 — Optimasi Performa Job Tracker & Kanban Board (Zero-Lag Drag & Drop, Memoization, & Heatmap Isolation)
+- **Isolasi Drag-and-Drop & Memoization Kartu Kanban (`src/components/jobs/JobTrackerView.tsx`):**
+  - Mengekstrak komponen `KanbanColumn` dan `KanbanCard` dengan `React.memo` serta mempertahankan identitas referensi array per kolom (`jobsByStatus`) bila daftar kartu pada kolom tersebut tidak berubah.
+  - Menyimpan `draggedJobIdRef` dan `dragOverStatusRef` di dalam `useRef` sehingga `dragstart` pada kondisi normal (`statusFilter === 'all'`) tidak memicu re-render sinkron seluruh halaman, dan ekspansi kolom saat filter aktif dijadwalkan pada `requestAnimationFrame`.
+  - Memperbaiki handler `onDragLeave` pada kolom Kanban dengan validasi koordinat `getBoundingClientRect()` saat `e.relatedTarget === null` (ketika kursor melintasi elemen anak teks/SVG/pseudo-guard), mengeliminasi *state thrashing* 60Hz+ selama drag-and-drop.
+- **Lazy Evaluation Menu Dropdown & Dialog (`src/components/jobs/JobTrackerView.tsx`, `JobFilterDialog.tsx`, `JobFormDialog.tsx`):**
+  - Mengekstrak `StageDropdown` dan `JobActionsMenu` dengan state `open` lokal (`React.memo`) sehingga pohon JSX item menu dan ikon hanya dievaluasi ketika menu benar-benar dibuka.
+  - Membungkus `JobFilterDialog` dan `JobFormDialog` dengan `React.memo` serta *short-circuit* `if (!isOpen) return null;` agar ratusan opsi form (provinsi, kabupaten/kota, industri, platform) tidak direkonsiliasi di Virtual DOM saat modal tertutup.
+- **Singleton `Intl.DateTimeFormat`, Deferred Search, & Cache Index JD Match (`src/components/jobs/jobUiMeta.tsx`, `JobTrackerStats.tsx`, `src/lib/domain/jdMatch.ts`):**
+  - Mengganti ratusan pembuatan instance `new Intl.DateTimeFormat` per render dengan singleton tingkat modul dan cache tanggal melamar, serta mengoptimalkan `sortJobs` menggunakan *Schwartzian transform* ($O(N)$ `Date.parse`).
+  - Menambahkan `useDeferredValue` pada pencarian lamaran dan input deskripsi pekerjaan, membuat pra-indeks pencarian per lamaran (`jobSearchIndex`), melewati filter/sort arsip saat berada di board aktif, serta meng-cache hasil `resumeToSearchableText` + tokenisasi di `WeakMap<ResumeDocument, CachedResumeIndex>` berbasis `updatedAt`.
+- **Isolasi Hover Heatmap & Optimasi Redraw Canvas (`src/components/jobs/JobTrackerStats.tsx`, `StudioDonutChart.tsx`):**
+  - Mengekstrak `HeatmapGrid` (`React.memo`) dan mengganti 365 *inline ref callbacks* (730 mutasi `Map` per render) dengan satu `gridRef` + selector `button[data-iso="..."]` serta cincin hover CSS murni (`[@media(hover:hover)]:hover:ring-1`), sehingga pergerakan kursor di atas heatmap maupun Donut Chart tidak me-render ulang 365 sel kalender.
+  - Menghindari realokasi buffer GPU `<canvas>` (`canvas.width`/`canvas.height`) pada setiap event hover di `StudioDonutChart`.
+- **Coalescing Notifikasi `JobOutbox` & Unmount Background Print DOM (`src/lib/jobOutbox.ts`, `src/App.tsx`, `src/components/ResumeDashboard.tsx`):**
+  - Menggabungkan notifikasi `changed()` beruntun pada `JobOutbox.enqueue()` dan `flush()`, menstabilkan callback prop `App` → `ResumeDashboard` → `JobTrackerView` dengan `useCallback`, serta meng-unmount `.print-only-area` (`PaginatedResumeView`) selama pengguna berada di tab `Job tracker`.
+- **Verifikasi:** `npm run lint` ✓ (0 error), `npm run build` ✓, `npm run mcp:test` ✓ (28 test lulus).
 
 ### 1.47.0 — Job Tracker: Lokasi Terstruktur, Referensi UMP/UMK & Platform Lowongan
 - **Sumber data wilayah dan upah (`src/data/indonesiaRegions.ts`, `src/data/indonesiaWages.snapshot.ts`, `src/lib/wagesService.ts`, `src/hooks/useMinimumWageDataset.ts`, `api/wages.ts`):**

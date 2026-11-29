@@ -25,24 +25,27 @@ export class JobOutbox {
   merge(cloud: JobApplication[]) {
     return [...Object.values(this.entries).map(e => e.job), ...cloud.filter(j => !this.entries[j.id])];
   }
-  private persist() {
+  private persist(notify = true) {
     try {
       if (this.count) this.storage.setItem(this.key, JSON.stringify(this.entries));
       else this.storage.removeItem(this.key);
       this.durable = true;
     } catch { this.durable = false; }
-    if (this.active) this.changed();
+    if (notify && this.active) this.changed();
   }
   enqueue(job: JobApplication, expected = 0) {
     this.entries[job.id] = { job, expected: this.entries[job.id]?.expected ?? expected, token: crypto.randomUUID() };
-    this.persist();
+    this.persist(this.flights.has(job.id));
     void this.flush(job.id);
   }
   retry() { Object.keys(this.entries).forEach(id => void this.flush(id)); }
   flush(id: string): Promise<void> {
     const flight = this.flights.get(id);
     if (flight) return flight;
-    if (!this.active || !this.entries[id] || this.conflicts.has(id)) return Promise.resolve();
+    if (!this.active || !this.entries[id] || this.conflicts.has(id)) {
+      if (this.active) this.changed();
+      return Promise.resolve();
+    }
     const work = Promise.resolve().then(async () => {
       while (this.active && this.entries[id]) {
         const sent = this.entries[id];
@@ -55,8 +58,11 @@ export class JobOutbox {
         if (this.entries[id].token === sent.token) {
           delete this.entries[id];
           this.accepted({ ...sent.job, version: result.version });
-        } else this.entries[id].expected = result.version;
-        this.persist();
+          this.persist(false);
+        } else {
+          this.entries[id].expected = result.version;
+          this.persist();
+        }
       }
     }).catch(() => { /* keep the pending entry until retry */ }).finally(() => {
       this.flights.delete(id);

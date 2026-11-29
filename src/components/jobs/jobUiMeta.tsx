@@ -72,63 +72,83 @@ export const getProgressStageIcon = (
   }
 };
 
+const US_FULL_DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+
+const US_SHORT_DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+});
+
+const UTC_SHORT_MONTH_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  timeZone: 'UTC',
+});
+
+const appliedDateCache = new Map<string, string>();
+
+const parseIsoDate = (isoDate: string): Date => {
+  const parts = isoDate.split('-').map(Number);
+  return parts.length === 3 && parts.every((n) => Number.isFinite(n))
+    ? new Date(parts[0], parts[1] - 1, parts[2])
+    : new Date(isoDate);
+};
+
+export const formatUtcShortMonth = (date: Date): string =>
+  UTC_SHORT_MONTH_FORMATTER.format(date);
+
 export const formatAppliedDate = (isoDate: string): string => {
+  const cached = appliedDateCache.get(isoDate);
+  if (cached !== undefined) return cached;
   try {
-    const parts = isoDate.split('-').map(Number);
-    const date =
-      parts.length === 3 && parts.every((n) => Number.isFinite(n))
-        ? new Date(parts[0], parts[1] - 1, parts[2])
-        : new Date(isoDate);
+    const date = parseIsoDate(isoDate);
     if (Number.isNaN(date.getTime())) return isoDate;
-    return new Intl.DateTimeFormat('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    }).format(date);
+    const formatted = US_FULL_DATE_FORMATTER.format(date);
+    if (appliedDateCache.size > 500) appliedDateCache.clear();
+    appliedDateCache.set(isoDate, formatted);
+    return formatted;
   } catch {
     return isoDate;
   }
 };
 
-export const formatInterviewDate = (isoDate: string, reference = new Date()): string => {
+export const formatInterviewDate = (isoDate: string, reference?: Date): string => {
   try {
-    const parts = isoDate.split('-').map(Number);
-    const date =
-      parts.length === 3 && parts.every((n) => Number.isFinite(n))
-        ? new Date(parts[0], parts[1] - 1, parts[2])
-        : new Date(isoDate);
+    const date = parseIsoDate(isoDate);
     if (Number.isNaN(date.getTime())) return isoDate;
-    const sameYear = date.getFullYear() === reference.getFullYear();
-    return new Intl.DateTimeFormat('en-US', {
-      month: 'short',
-      day: 'numeric',
-      ...(sameYear ? {} : { year: 'numeric' }),
-    }).format(date);
+    const refYear = reference ? reference.getFullYear() : new Date().getFullYear();
+    const sameYear = date.getFullYear() === refYear;
+    return sameYear
+      ? US_SHORT_DATE_FORMATTER.format(date)
+      : US_FULL_DATE_FORMATTER.format(date);
   } catch {
     return isoDate;
   }
+};
+
+const toTime = (value?: string): number => {
+  if (!value) return 0;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? 0 : time;
 };
 
 export const sortJobs = (list: JobApplication[], sortBy: JobSortKey): JobApplication[] => {
-  const toTime = (value?: string) => {
-    const time = value ? new Date(value).getTime() : NaN;
-    return Number.isNaN(time) ? 0 : time;
-  };
+  if (list.length <= 1) return [...list];
 
-  const sorted = [...list];
-  switch (sortBy) {
-    case 'applied':
-      sorted.sort(
-        (a, b) =>
-          toTime(b.appliedDate || b.createdAt || b.updatedAt) -
-          toTime(a.appliedDate || a.createdAt || a.updatedAt)
-      );
-      break;
-    case 'company':
-      sorted.sort((a, b) => a.company.localeCompare(b.company));
-      break;
-    default:
-      sorted.sort((a, b) => toTime(b.updatedAt) - toTime(a.updatedAt));
+  if (sortBy === 'company') {
+    return [...list].sort((a, b) => a.company.localeCompare(b.company));
   }
-  return sorted;
+
+  const isApplied = sortBy === 'applied';
+  const decorated = list.map((job) => ({
+    job,
+    time: toTime(
+      isApplied ? job.appliedDate || job.createdAt || job.updatedAt : job.updatedAt
+    ),
+  }));
+  decorated.sort((a, b) => b.time - a.time);
+  return decorated.map((entry) => entry.job);
 };

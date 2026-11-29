@@ -353,6 +353,8 @@ The four columns are `Applied`, `In progress`, `Offer`, and `Rejected`. A single
 
 New application forms begin with company, role and stage. `More details` expands the remaining fields without resetting them. The form body scrolls separately from its save and cancel controls. A resume must be selected before duplicating it; saving the application commits the new link.
 
+Kanban columns (`KanbanColumn`) and cards (`KanbanCard`) are memoized boundaries, with card stage and action dropdown items evaluated lazily only while a menu is open (`StageDropdown`, `JobActionsMenu`), and `JobFilterDialog` / `JobFormDialog` short-circuited when closed. Column `dragleave` validates pointer coordinates against the lane rect when `relatedTarget` is `null` so crossing inner text, SVG, or pseudo-guard boundaries never toggles drop-target rings. In `JobTrackerStats`, the 52–53 week heatmap grid (`HeatmapGrid`) uses a single grid ref (`button[data-iso="..."]`) and CSS `[@media(hover:hover)]:hover:ring-1` rather than per-cell React hover state, and `StudioDonutChart` resizes the canvas backing buffer only when `size` or `devicePixelRatio` changes.
+
 ## Conflict Dialog: Resume Changed Elsewhere (2026-11-26)
 
 - Dipicu oleh guard optimistik `version` saat resume aktif berubah di tab lain atau melalui Cevee MCP.

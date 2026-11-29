@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { JobOutbox } from './lib/jobOutbox';
 import { Button } from './components/ui/button';
 import { initialResumes } from './data/initialData';
@@ -1059,7 +1059,7 @@ export function App() {
   };
 
   // Job Tracker CRUD & Resume Tailoring Handlers
-  const handleSaveJob = (input: JobApplicationInput, existingId?: string) => {
+  const handleSaveJob = useCallback((input: JobApplicationInput, existingId?: string) => {
     const now = new Date().toISOString();
     if (existingId) {
       const existing = jobsRef.current.find((j) => j.id === existingId);
@@ -1096,9 +1096,9 @@ export function App() {
     const newJob = createJobApplication(input);
     setJobs((prev) => [newJob, ...prev]);
     outbox?.enqueue(newJob);
-  };
+  }, [outbox]);
 
-  const handleUpdateJobStatus = (
+  const handleUpdateJobStatus = useCallback((
     jobId: string,
     nextStatus: JobStatus,
     nextProgressStage?: JobProgressStage
@@ -1130,9 +1130,9 @@ export function App() {
 
     setJobs((prev) => prev.map((j) => (j.id === jobId ? updatedJob : j)));
     outbox?.enqueue(updatedJob, existing.version ?? 1);
-  };
+  }, [outbox]);
 
-  const handleDeleteJob = async (jobId: string) => {
+  const handleDeleteJob = useCallback(async (jobId: string) => {
     const target = jobsRef.current.find((j) => j.id === jobId);
     if (!target) return;
 
@@ -1148,9 +1148,9 @@ export function App() {
         setDeleteJobError('Could not delete the application. It is still in your tracker.');
       }
     }
-  };
+  }, [outbox, user]);
 
-  const handleTailorResumeForJob = (
+  const handleTailorResumeForJob = useCallback((
     baseResumeId: string,
     company: string,
     role: string,
@@ -1216,7 +1216,7 @@ export function App() {
     }
 
     return newId;
-  };
+  }, [outbox, user]);
 
   const handleRenameResume = (id: string, newTitle: string) => {
     const target = resumes.find((r) => r.id === id);
@@ -1284,16 +1284,16 @@ export function App() {
   };
 
   // Open editor for a chosen resume
-  const handleOpenEditor = (id: string) => {
+  const handleOpenEditor = useCallback((id: string) => {
     setActiveResumeId(id);
     setCurrentView('editor');
-  };
+  }, []);
 
   // Quick preview from dashboard
-  const handlePreviewResume = (id: string) => {
+  const handlePreviewResume = useCallback((id: string) => {
     setActiveResumeId(id);
     setIsPreviewOpen(true);
-  };
+  }, []);
 
   // Core print routine for a specific resume
   const printResume = async (resume: ResumeDocument) => {
@@ -1674,9 +1674,9 @@ export function App() {
       )}
 
       {/* Print-Only Paginated Sheets (used when downloading PDF).
-          Skipped while the preview modal is open to avoid mounting the
-          paginated view twice at once. */}
-      {activeResume && !isPreviewOpen && (
+          Skipped while the preview modal is open or while working in the Job Tracker
+          tab to avoid mounting and reconciling the hidden A4 measurement DOM. */}
+      {activeResume && !isPreviewOpen && (currentView === 'editor' || dashboardTab === 'resumes') && (
         <div className="print-only-area">
           <PaginatedResumeView resume={activeResume} scale={1} showPageNumbers={false} />
         </div>

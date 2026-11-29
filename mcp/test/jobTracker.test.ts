@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { JobOutbox } from '../../src/lib/jobOutbox';
 import { buildJobRowPayload, createJobApplication, mapJobRowToDocument, type JobRow } from '../../src/lib/domain/jobRow';
+import { matchJobToResume } from '../../src/lib/domain/jdMatch';
+import { createEmptyResume } from '../../src/lib/domain/resumeFactory';
 import type { SaveJobResult } from '../../src/lib/jobService';
 
 const fixture = () => createJobApplication({ company: 'Test', role: 'Test role', status: 'on_progress' }, 'test-job');
@@ -51,5 +53,24 @@ describe('job tracker recovery', () => {
     expect(mapJobRowToDocument(row)).toMatchObject({ archivedFrom: 'on_progress', progressStage: 'technical_test' });
     expect(mapJobRowToDocument({ ...row, archived_from: null }).archivedFrom).toBeUndefined();
     expect(mapJobRowToDocument({ ...row, status: 'on_progress', progress_stage: null }).progressStage).toBeUndefined();
+  });
+  it('coalesces outbox notifications and invalidates cached resume JD index when updatedAt changes', async () => {
+    const changed = vi.fn();
+    const q = new JobOutbox('a', storage(), async () => ({ ok: true, version: 2 }), changed, vi.fn());
+    const job = fixture();
+    q.enqueue(job, 1);
+    await q.settle(job.id);
+    expect(changed).toHaveBeenCalledTimes(2);
+
+    const baseResume = createEmptyResume();
+    baseResume.content.header.headline = 'TypeScript React Engineer';
+    const firstMatch = matchJobToResume('Looking for TypeScript and GraphQL', 'Frontend Engineer', baseResume);
+    expect(firstMatch?.matchedKeywords).toContain('typescript');
+    expect(firstMatch?.missingKeywords).toContain('graphql');
+
+    baseResume.content.header.headline = 'TypeScript React GraphQL Engineer';
+    baseResume.updatedAt = new Date(Date.now() + 1000).toISOString();
+    const updatedMatch = matchJobToResume('Looking for TypeScript and GraphQL', 'Frontend Engineer', baseResume);
+    expect(updatedMatch?.matchedKeywords).toEqual(expect.arrayContaining(['typescript', 'graphql']));
   });
 });

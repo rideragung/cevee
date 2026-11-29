@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertCircle as AlertCircle,
   IconCheck as Check,
@@ -69,7 +69,7 @@ interface JobFormDialogProps {
   onOpenResumeEditor?: (resumeId: string) => void;
 }
 
-export const JobFormDialog: React.FC<JobFormDialogProps> = ({
+export const JobFormDialog: React.FC<JobFormDialogProps> = React.memo(({
   isOpen,
   onClose,
   initialJob,
@@ -175,14 +175,17 @@ export const JobFormDialog: React.FC<JobFormDialogProps> = ({
   }, [isOpen, initialJob, defaultStatus]);
 
   const linkedResume = useMemo(
-    () => resumes.find((r) => r.id === resumeId) || null,
-    [resumes, resumeId]
+    () => (isOpen ? resumes.find((r) => r.id === resumeId) || null : null),
+    [isOpen, resumes, resumeId]
   );
 
+  const deferredJobDescription = useDeferredValue(jobDescription);
+  const deferredRole = useDeferredValue(role);
+
   const jdMatch = useMemo(() => {
-    if (!linkedResume || !jobDescription.trim()) return null;
-    return matchJobToResume(jobDescription, role, linkedResume);
-  }, [jobDescription, role, linkedResume]);
+    if (!isOpen || !linkedResume || !deferredJobDescription.trim()) return null;
+    return matchJobToResume(deferredJobDescription, deferredRole, linkedResume);
+  }, [isOpen, deferredJobDescription, deferredRole, linkedResume]);
 
   const wageDataset = useMinimumWageDataset(isOpen);
 
@@ -314,6 +317,8 @@ export const JobFormDialog: React.FC<JobFormDialogProps> = ({
     if (!saveDraft()) return;
     onClose();
   };
+
+  if (!isOpen) return null;
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
@@ -863,4 +868,5 @@ export const JobFormDialog: React.FC<JobFormDialogProps> = ({
       </DialogContent>
     </Dialog>
   );
-};
+});
+JobFormDialog.displayName = 'JobFormDialog';

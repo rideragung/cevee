@@ -201,10 +201,22 @@ const sectionToPlainText = (section: ResumeSection): string => {
   return '';
 };
 
-export const resumeToSearchableText = (resume: ResumeDocument): string => {
+interface CachedResumeIndex {
+  updatedAt: string;
+  text: string;
+  tokens: Set<string>;
+}
+
+const resumeIndexCache = new WeakMap<ResumeDocument, CachedResumeIndex>();
+
+const getResumeSearchIndex = (resume: ResumeDocument): CachedResumeIndex => {
+  const cached = resumeIndexCache.get(resume);
+  if (cached && cached.updatedAt === resume.updatedAt) {
+    return cached;
+  }
   const { header, sections } = resume.content;
   const rolesText = (header.roles || []).join(' ');
-  return [
+  const text = [
     header.fullName,
     header.headline || '',
     rolesText,
@@ -212,7 +224,24 @@ export const resumeToSearchableText = (resume: ResumeDocument): string => {
   ]
     .join(' ')
     .toLowerCase();
+
+  const tokens = new Set(
+    (text.match(/[a-z][a-z0-9+#./-]{1,28}/g) || []).map((t) =>
+      t.replace(/^[./-]+|[./-]+$/g, '')
+    )
+  );
+
+  const entry: CachedResumeIndex = {
+    updatedAt: resume.updatedAt,
+    text,
+    tokens,
+  };
+  resumeIndexCache.set(resume, entry);
+  return entry;
 };
+
+export const resumeToSearchableText = (resume: ResumeDocument): string =>
+  getResumeSearchIndex(resume).text;
 
 export const extractJobKeywords = (jobDescription: string, roleTitle = ''): string[] => {
   const combined = `${roleTitle} ${jobDescription}`.trim();
@@ -257,13 +286,14 @@ export const extractJobKeywords = (jobDescription: string, roleTitle = ''): stri
     .map(([token]) => token);
 };
 
+const UPPER_ACRONYMS = new Set([
+  'aws', 'gcp', 'sql', 'api', 'rest', 'rest api', 'ci/cd', 'ui/ux', 'ui', 'ux',
+  'html', 'css', 'saas', 'b2b', 'b2c', 'kpi', 'okr', 'seo', 'sem', 'crm', 'erp',
+  'sdk', 'jwt', 'sso', 'oauth', 'llm', 'ai', 'ml', 'nlp',
+]);
+
 const formatKeywordDisplay = (keyword: string): string => {
-  const upperAcronyms = new Set([
-    'aws', 'gcp', 'sql', 'api', 'rest', 'rest api', 'ci/cd', 'ui/ux', 'ui', 'ux',
-    'html', 'css', 'saas', 'b2b', 'b2c', 'kpi', 'okr', 'seo', 'sem', 'crm', 'erp',
-    'sdk', 'jwt', 'sso', 'oauth', 'llm', 'ai', 'ml', 'nlp',
-  ]);
-  if (upperAcronyms.has(keyword)) {
+  if (UPPER_ACRONYMS.has(keyword)) {
     return keyword.toUpperCase();
   }
   return keyword;
@@ -279,12 +309,7 @@ export const matchJobToResume = (
     return null;
   }
 
-  const resumeText = resumeToSearchableText(resume);
-  const resumeTokens = new Set(
-    (resumeText.match(/[a-z][a-z0-9+#./-]{1,28}/g) || []).map((t) =>
-      t.replace(/^[./-]+|[./-]+$/g, '')
-    )
-  );
+  const { text: resumeText, tokens: resumeTokens } = getResumeSearchIndex(resume);
 
   const matched: string[] = [];
   const missing: string[] = [];

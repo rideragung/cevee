@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertTriangle as AlertTriangle,
   IconArrowsSort as ArrowUpDown,
@@ -247,6 +247,25 @@ export const ResumeDashboard: React.FC<ResumeDashboardProps> = ({
 
   const isGuest = !userEmail;
   const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const handleSaveJobProxy = useCallback(
+    (input: JobApplicationInput, existingId?: string) => onSaveJob?.(input, existingId),
+    [onSaveJob],
+  );
+  const handleUpdateJobStatusProxy = useCallback(
+    (jobId: string, nextStatus: JobStatus, nextProgressStage?: JobProgressStage) =>
+      onUpdateJobStatus?.(jobId, nextStatus, nextProgressStage),
+    [onUpdateJobStatus],
+  );
+  const handleDeleteJobProxy = useCallback(
+    (jobId: string) => onDeleteJob?.(jobId),
+    [onDeleteJob],
+  );
+  const handleTailorResumeForJobProxy = useCallback(
+    (baseResumeId: string, company: string, role: string, jobId?: string) =>
+      onTailorResumeForJob?.(baseResumeId, company, role, jobId) ?? null,
+    [onTailorResumeForJob],
+  );
 
   const visibleResumes = useMemo(() => {
     const filtered = normalizedQuery
@@ -617,14 +636,10 @@ export const ResumeDashboard: React.FC<ResumeDashboardProps> = ({
           <JobTrackerView
             jobs={jobs}
             resumes={resumes}
-            onSaveJob={(input, existingId) => onSaveJob?.(input, existingId)}
-            onUpdateJobStatus={(jobId, nextStatus, nextProgressStage) =>
-              onUpdateJobStatus?.(jobId, nextStatus, nextProgressStage)
-            }
-            onDeleteJob={(jobId) => onDeleteJob?.(jobId)}
-            onTailorResumeForJob={(baseResumeId, company, role, jobId) =>
-              onTailorResumeForJob?.(baseResumeId, company, role, jobId) ?? null
-            }
+            onSaveJob={handleSaveJobProxy}
+            onUpdateJobStatus={handleUpdateJobStatusProxy}
+            onDeleteJob={handleDeleteJobProxy}
+            onTailorResumeForJob={handleTailorResumeForJobProxy}
             onSelectResume={onSelectResume}
             onPreviewResume={onPreviewResume}
             syncNotice={jobSyncNotice}

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActiveJobStatus,
   JOB_STATUS_LABELS,
@@ -65,12 +65,13 @@ const parseIsoToLocalDate = (iso: string): Date | undefined => {
   return new Date(parts[0], parts[1] - 1, parts[2]);
 };
 
-const formatFullDate = (date: Date): string =>
-  new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(date);
+const FULL_DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+
+const formatFullDate = (date: Date): string => FULL_DATE_FORMATTER.format(date);
 
 const getHeatLevel = (count: number): 0 | 1 | 2 | 3 | 4 => {
   if (count <= 0) return 0;
@@ -88,7 +89,136 @@ const HEAT_LEVEL_CLASSES: Record<0 | 1 | 2 | 3 | 4, string> = {
   4: 'bg-primary',
 };
 
-export const JobTrackerStats: React.FC<JobTrackerStatsProps> = ({
+interface HeatmapGridProps {
+  weeks: HeatmapDay[][];
+  monthColMap: Record<number, string>;
+  selectedYear: number;
+  selectedDate: string | null;
+  activeTabIso: string | null;
+  gridRef: React.RefObject<HTMLDivElement>;
+  onHoverDay: (day: HeatmapDay | null) => void;
+  onFocusDay: (day: HeatmapDay) => void;
+  onKeyDownCell: (event: React.KeyboardEvent<HTMLButtonElement>, iso: string) => void;
+  onSelectDay: (day: HeatmapDay) => void;
+}
+
+const HeatmapGrid = React.memo<HeatmapGridProps>(
+  ({
+    weeks,
+    monthColMap,
+    selectedYear,
+    selectedDate,
+    activeTabIso,
+    gridRef,
+    onHoverDay,
+    onFocusDay,
+    onKeyDownCell,
+    onSelectDay,
+  }) => (
+    <div className="overflow-x-auto pb-0.5">
+      <div className="grid grid-cols-[24px_minmax(0,1fr)] gap-1.5 min-w-[540px]">
+        {/* Weekday Axis */}
+        <div
+          className="grid grid-rows-7 gap-[2.5px] pt-[15px] text-[9px] leading-none font-medium text-muted-foreground items-center"
+          aria-hidden="true"
+        >
+          <span>Mon</span>
+          <span />
+          <span>Wed</span>
+          <span />
+          <span>Fri</span>
+          <span />
+          <span />
+        </div>
+
+        <div>
+          {/* Month Labels Row */}
+          <div
+            className="mb-0.5 grid gap-[2.5px] h-[13px] text-[9.5px] leading-none font-medium text-muted-foreground"
+            style={{ gridTemplateColumns: `repeat(${weeks.length}, minmax(0, 1fr))` }}
+            aria-hidden="true"
+          >
+            {weeks.map((_, colIdx) => (
+              <span key={colIdx} className="overflow-visible whitespace-nowrap">
+                {monthColMap[colIdx] || ''}
+              </span>
+            ))}
+          </div>
+
+          {/* Calendar Cells with Roving Tabindex */}
+          <div
+            ref={gridRef}
+            className="grid gap-[2.5px]"
+            style={{ gridTemplateColumns: `repeat(${weeks.length}, minmax(0, 1fr))` }}
+            role="grid"
+            aria-label={`Daily job applications in ${selectedYear}. Use arrow keys to move across days and Enter to filter.`}
+            onMouseLeave={() => onHoverDay(null)}
+          >
+            {weeks.map((week, weekIdx) => (
+              <div key={weekIdx} className="flex flex-col gap-[2.5px]" role="row">
+                {week.map((day) => {
+                  if (!day.inYear) {
+                    return (
+                      <div
+                        key={day.iso}
+                        aria-hidden="true"
+                        className="w-full aspect-square rounded-[2px] bg-transparent"
+                      />
+                    );
+                  }
+
+                  if (day.isFuture) {
+                    return (
+                      <div
+                        key={day.iso}
+                        title={day.label}
+                        aria-hidden="true"
+                        className="w-full aspect-square rounded-[2px] bg-muted/45"
+                      />
+                    );
+                  }
+
+                  const countText =
+                    day.count === 1 ? '1 application' : `${day.count} applications`;
+                  const isLocked = selectedDate === day.iso;
+                  const isTabStop = activeTabIso === day.iso;
+
+                  return (
+                    <button
+                      key={day.iso}
+                      data-iso={day.iso}
+                      type="button"
+                      role="gridcell"
+                      tabIndex={isTabStop ? 0 : -1}
+                      aria-pressed={isLocked}
+                      aria-label={`${day.label}: ${countText}`}
+                      title={`${day.label}: ${countText}`}
+                      onMouseEnter={() => onHoverDay(day)}
+                      onFocus={() => onFocusDay(day)}
+                      onBlur={() => onHoverDay(null)}
+                      onKeyDown={(e) => onKeyDownCell(e, day.iso)}
+                      onClick={() => onSelectDay(day)}
+                      className={cn(
+                        'w-full aspect-square rounded-[2px] cursor-pointer transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                        HEAT_LEVEL_CLASSES[day.level],
+                        isLocked
+                          ? 'ring-2 ring-foreground'
+                          : '[@media(hover:hover)]:hover:ring-1 [@media(hover:hover)]:hover:ring-foreground/60'
+                      )}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+);
+HeatmapGrid.displayName = 'HeatmapGrid';
+
+export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
   stats,
   jobs,
   activeFilter,
@@ -110,7 +240,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = ({
   const [hoveredStage, setHoveredStage] = useState<ActiveJobStatus | null>(null);
   const [hoveredDay, setHoveredDay] = useState<HeatmapDay | null>(null);
   const [focusedIso, setFocusedIso] = useState<string | null>(null);
-  const cellRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const gridRef = useRef<HTMLDivElement>(null);
 
   const stageRows = useMemo(
     () => [
@@ -295,60 +425,82 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = ({
     return selectedDateValue ? formatFullDate(selectedDateValue) : selectedDate;
   }, [selectedDate, selectedDayObj, selectedDateValue]);
 
-  const handleToggleStage = (stage: ActiveJobStatus) => {
-    onFilterChange(activeFilter === stage ? 'all' : stage);
-  };
+  const handleToggleStage = useCallback(
+    (stage: ActiveJobStatus) => {
+      onFilterChange(activeFilter === stage ? 'all' : stage);
+    },
+    [activeFilter, onFilterChange]
+  );
 
-  const handleSelectDay = (day: HeatmapDay) => {
-    if (selectedDate === day.iso) {
-      onDateFilterChange(null);
-      return;
-    }
-    onDateFilterChange(day.iso);
-  };
+  const handleSelectDay = useCallback(
+    (day: HeatmapDay) => {
+      if (selectedDate === day.iso) {
+        onDateFilterChange(null);
+        return;
+      }
+      onDateFilterChange(day.iso);
+    },
+    [selectedDate, onDateFilterChange]
+  );
 
-  const handleDatePickerChange = (nextDate: Date | undefined) => {
-    if (!nextDate) {
-      onDateFilterChange(null);
-      return;
-    }
-    const iso = toLocalIsoDate(nextDate);
-    setSelectedYear(nextDate.getFullYear());
-    setHoveredDay(null);
-    setFocusedIso(iso);
-    onDateFilterChange(iso);
-  };
+  const handleFocusDay = useCallback((day: HeatmapDay) => {
+    setFocusedIso(day.iso);
+    setHoveredDay(day);
+  }, []);
 
-  const handleYearFilterChange = (year: number | null) => {
-    if (year !== null) {
-      setSelectedYear(year);
+  const handleDatePickerChange = useCallback(
+    (nextDate: Date | undefined) => {
+      if (!nextDate) {
+        onDateFilterChange(null);
+        return;
+      }
+      const iso = toLocalIsoDate(nextDate);
+      setSelectedYear(nextDate.getFullYear());
       setHoveredDay(null);
-      setFocusedIso(null);
-    }
-    onYearFilterChange(year);
-  };
+      setFocusedIso(iso);
+      onDateFilterChange(iso);
+    },
+    [onDateFilterChange]
+  );
 
-  const handleGridKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, iso: string) => {
-    const idx = selectableIsos.indexOf(iso);
-    if (idx === -1) return;
+  const handleYearFilterChange = useCallback(
+    (year: number | null) => {
+      if (year !== null) {
+        setSelectedYear(year);
+        setHoveredDay(null);
+        setFocusedIso(null);
+      }
+      onYearFilterChange(year);
+    },
+    [onYearFilterChange]
+  );
 
-    let nextIdx: number | null = null;
-    if (event.key === 'ArrowRight') nextIdx = Math.min(selectableIsos.length - 1, idx + 7);
-    if (event.key === 'ArrowLeft') nextIdx = Math.max(0, idx - 7);
-    if (event.key === 'ArrowDown') nextIdx = Math.min(selectableIsos.length - 1, idx + 1);
-    if (event.key === 'ArrowUp') nextIdx = Math.max(0, idx - 1);
-    if (event.key === 'Home') nextIdx = 0;
-    if (event.key === 'End') nextIdx = selectableIsos.length - 1;
+  const handleGridKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLButtonElement>, iso: string) => {
+      const idx = selectableIsos.indexOf(iso);
+      if (idx === -1) return;
 
-    if (nextIdx !== null && nextIdx !== idx) {
-      event.preventDefault();
-      const targetIso = selectableIsos[nextIdx];
-      setFocusedIso(targetIso);
-      const targetDay = dayLookup.get(targetIso) ?? null;
-      setHoveredDay(targetDay);
-      cellRefs.current.get(targetIso)?.focus();
-    }
-  };
+      let nextIdx: number | null = null;
+      if (event.key === 'ArrowRight') nextIdx = Math.min(selectableIsos.length - 1, idx + 7);
+      if (event.key === 'ArrowLeft') nextIdx = Math.max(0, idx - 7);
+      if (event.key === 'ArrowDown') nextIdx = Math.min(selectableIsos.length - 1, idx + 1);
+      if (event.key === 'ArrowUp') nextIdx = Math.max(0, idx - 1);
+      if (event.key === 'Home') nextIdx = 0;
+      if (event.key === 'End') nextIdx = selectableIsos.length - 1;
+
+      if (nextIdx !== null && nextIdx !== idx) {
+        event.preventDefault();
+        const targetIso = selectableIsos[nextIdx];
+        setFocusedIso(targetIso);
+        const targetDay = dayLookup.get(targetIso) ?? null;
+        setHoveredDay(targetDay);
+        gridRef.current
+          ?.querySelector<HTMLButtonElement>(`button[data-iso="${targetIso}"]`)
+          ?.focus();
+      }
+    },
+    [selectableIsos, dayLookup]
+  );
 
   const applicationCount = `${yearTotal} ${yearTotal === 1 ? 'application' : 'applications'}`;
   const yearCountLabel = selectedYearFilter === null
@@ -476,114 +628,18 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = ({
         </div>
 
         {/* Full-Width Responsive 52 to 53 Week Calendar Grid */}
-        <div className="overflow-x-auto pb-0.5">
-          <div className="grid grid-cols-[24px_minmax(0,1fr)] gap-1.5 min-w-[540px]">
-            {/* Weekday Axis */}
-            <div
-              className="grid grid-rows-7 gap-[2.5px] pt-[15px] text-[9px] leading-none font-medium text-muted-foreground items-center"
-              aria-hidden="true"
-            >
-              <span>Mon</span>
-              <span />
-              <span>Wed</span>
-              <span />
-              <span>Fri</span>
-              <span />
-              <span />
-            </div>
-
-            <div>
-              {/* Month Labels Row */}
-              <div
-                className="mb-0.5 grid gap-[2.5px] h-[13px] text-[9.5px] leading-none font-medium text-muted-foreground"
-                style={{ gridTemplateColumns: `repeat(${weeks.length}, minmax(0, 1fr))` }}
-                aria-hidden="true"
-              >
-                {weeks.map((_, colIdx) => (
-                  <span key={colIdx} className="overflow-visible whitespace-nowrap">
-                    {monthColMap[colIdx] || ''}
-                  </span>
-                ))}
-              </div>
-
-              {/* Calendar Cells with Roving Tabindex */}
-              <div
-                className="grid gap-[2.5px]"
-                style={{ gridTemplateColumns: `repeat(${weeks.length}, minmax(0, 1fr))` }}
-                role="grid"
-                aria-label={`Daily job applications in ${selectedYear}. Use arrow keys to move across days and Enter to filter.`}
-                onMouseLeave={() => setHoveredDay(null)}
-              >
-                {weeks.map((week, weekIdx) => (
-                  <div key={weekIdx} className="flex flex-col gap-[2.5px]" role="row">
-                    {week.map((day) => {
-                      if (!day.inYear) {
-                        return (
-                          <div
-                            key={day.iso}
-                            aria-hidden="true"
-                            className="w-full aspect-square rounded-[2px] bg-transparent"
-                          />
-                        );
-                      }
-
-                      if (day.isFuture) {
-                        return (
-                          <div
-                            key={day.iso}
-                            title={day.label}
-                            aria-hidden="true"
-                            className="w-full aspect-square rounded-[2px] bg-muted/45"
-                          />
-                        );
-                      }
-
-                      const countText =
-                        day.count === 1 ? '1 application' : `${day.count} applications`;
-                      const isLocked = selectedDate === day.iso;
-                      const isHovered = hoveredDay?.iso === day.iso;
-                      const isTabStop = activeTabIso === day.iso;
-
-                      return (
-                        <button
-                          key={day.iso}
-                          ref={(node) => {
-                            if (node) {
-                              cellRefs.current.set(day.iso, node);
-                            } else {
-                              cellRefs.current.delete(day.iso);
-                            }
-                          }}
-                          type="button"
-                          role="gridcell"
-                          tabIndex={isTabStop ? 0 : -1}
-                          aria-pressed={isLocked}
-                          aria-label={`${day.label}: ${countText}`}
-                          title={`${day.label}: ${countText}`}
-                          onMouseEnter={() => setHoveredDay(day)}
-                          onFocus={() => {
-                            setFocusedIso(day.iso);
-                            setHoveredDay(day);
-                          }}
-                          onBlur={() => setHoveredDay(null)}
-                          onKeyDown={(e) => handleGridKeyDown(e, day.iso)}
-                          onClick={() => handleSelectDay(day)}
-                          className={cn(
-                            'w-full aspect-square rounded-[2px] cursor-pointer transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-                            HEAT_LEVEL_CLASSES[day.level],
-                            isLocked
-                              ? 'ring-2 ring-foreground'
-                              : isHovered && 'ring-1 ring-foreground/60'
-                          )}
-                        />
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+        <HeatmapGrid
+          weeks={weeks}
+          monthColMap={monthColMap}
+          selectedYear={selectedYear}
+          selectedDate={selectedDate}
+          activeTabIso={activeTabIso}
+          gridRef={gridRef}
+          onHoverDay={setHoveredDay}
+          onFocusDay={handleFocusDay}
+          onKeyDownCell={handleGridKeyDown}
+          onSelectDay={handleSelectDay}
+        />
 
         {/* Daily detail and intensity legend */}
         <div className="mt-3 pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
@@ -622,4 +678,5 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = ({
       </Card>
     </div>
   );
-};
+});
+JobTrackerStats.displayName = 'JobTrackerStats';

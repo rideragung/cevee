@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertCircle as AlertCircle,
   IconArchive as Archive,
@@ -55,6 +55,7 @@ import {
   JobSortKey,
   formatAppliedDate,
   formatInterviewDate,
+  formatUtcShortMonth,
   getStatusPillClasses,
   sortJobs,
 } from './jobUiMeta';
@@ -101,6 +102,523 @@ const JOB_VIEW_STORAGE_KEY = 'cevee.jobs.view';
 const JOB_SORT_STORAGE_KEY = 'cevee.jobs.sort';
 const JOB_VIEW_MODES: readonly JobViewMode[] = ['board', 'list'];
 const JOB_SORT_KEYS: readonly JobSortKey[] = ['updated', 'applied', 'company'];
+const EMPTY_JOBS: JobApplication[] = [];
+
+const APPLIED_STATUS_CHOICES = JOB_STATUS_CHOICES.filter((c) => c.status === 'applied');
+const ON_PROGRESS_STATUS_CHOICES = JOB_STATUS_CHOICES.filter((c) => c.status === 'on_progress');
+const OUTCOME_STATUS_CHOICES = JOB_STATUS_CHOICES.filter(
+  (c) => c.status === 'offering' || c.status === 'rejected'
+);
+
+const stageRowClasses = (st: ActiveJobStatus, isSelected: boolean): string => {
+  switch (st) {
+    case 'applied':
+      return isSelected
+        ? 'bg-violet-100/80 text-violet-800 focus:bg-violet-100 focus:text-violet-800'
+        : 'text-foreground focus:bg-violet-50 focus:text-violet-800';
+    case 'on_progress':
+      return isSelected
+        ? 'bg-accent text-primary focus:bg-accent focus:text-primary'
+        : 'text-foreground focus:bg-accent focus:text-primary';
+    case 'offering':
+      return isSelected
+        ? 'bg-emerald-100/80 text-emerald-800 focus:bg-emerald-100 focus:text-emerald-800'
+        : 'text-foreground focus:bg-emerald-50 focus:text-emerald-800';
+    case 'rejected':
+      return isSelected
+        ? 'bg-rose-100/80 text-rose-800 focus:bg-rose-100 focus:text-rose-800'
+        : 'text-foreground focus:bg-rose-50 focus:text-rose-800';
+  }
+};
+
+interface StageDropdownProps {
+  job: JobApplication;
+  board?: boolean;
+  onMoveJob: (job: JobApplication, status: ActiveJobStatus, step?: JobProgressStage) => void;
+}
+
+const StageDropdown = React.memo<StageDropdownProps>(({ job, board = false, onMoveJob }) => {
+  const [open, setOpen] = useState(false);
+  const current = applicationStatusLabel(job);
+
+  const renderItem = (choice: (typeof JOB_STATUS_CHOICES)[number]) => {
+    const isSelected = choice.label === current;
+    return (
+      <DropdownMenuItem
+        key={choice.value}
+        onClick={() => onMoveJob(job, choice.status, choice.step)}
+        className={cn(
+          'flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs cursor-pointer',
+          isSelected ? 'font-bold' : 'font-normal',
+          stageRowClasses(choice.status, isSelected)
+        )}
+      >
+        <span aria-current={isSelected || undefined}>{choice.label}</span>
+        {isSelected && <Check className="size-3.5 shrink-0" />}
+      </DropdownMenuItem>
+    );
+  };
+
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className={
+            board
+              ? 'inline-flex min-h-11 items-center gap-2 rounded px-1 text-xs font-semibold text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring'
+              : cn(
+                  'relative inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors after:absolute after:-inset-1.5 after:content-[""]',
+                  getStatusPillClasses(job.status)
+                )
+          }
+          title={`Change status: ${current}`}
+          id={`move-${job.id}`}
+          aria-label={`Change status for ${job.role} at ${job.company}: ${current}`}
+        >
+          <span>{current}</span>
+          <ChevronDown className="size-3 opacity-70 shrink-0" />
+        </button>
+      </DropdownMenuTrigger>
+      {open && (
+        <DropdownMenuContent align="end" className="w-52">
+          {APPLIED_STATUS_CHOICES.map(renderItem)}
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
+              In progress
+            </DropdownMenuLabel>
+            {ON_PROGRESS_STATUS_CHOICES.map(renderItem)}
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
+              Outcome
+            </DropdownMenuLabel>
+            {OUTCOME_STATUS_CHOICES.map(renderItem)}
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      )}
+    </DropdownMenu>
+  );
+});
+StageDropdown.displayName = 'StageDropdown';
+
+interface JobActionsMenuProps {
+  job: JobApplication;
+  hasResumes: boolean;
+  onOpenEdit: (job: JobApplication, field?: 'resume' | 'schedule') => void;
+  onPreviewResume: (resumeId: string) => void;
+  onSelectResume: (resumeId: string) => void;
+  onTailorResumeForJob: (
+    baseResumeId: string,
+    company: string,
+    role: string,
+    jobId?: string
+  ) => string | null;
+  onMoveJob: (job: JobApplication, status: ActiveJobStatus, step?: JobProgressStage) => void;
+  onArchiveJob: (job: JobApplication) => void;
+  onDeleteJobRequest: (job: JobApplication) => void;
+}
+
+const JobActionsMenu = React.memo<JobActionsMenuProps>(
+  ({
+    job,
+    hasResumes,
+    onOpenEdit,
+    onPreviewResume,
+    onSelectResume,
+    onTailorResumeForJob,
+    onMoveJob,
+    onArchiveJob,
+    onDeleteJobRequest,
+  }) => {
+    const [open, setOpen] = useState(false);
+    const baseResumeId = job.resumeId;
+    const isArchived = job.status === 'archived';
+
+    return (
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="relative size-7 shrink-0 rounded-lg text-muted-foreground after:absolute after:-inset-2 after:content-[''] hover:text-foreground"
+            title="More actions"
+            aria-label={`More actions for ${job.role} at ${job.company}`}
+          >
+            <MoreVertical className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        {open && (
+          <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuItem
+              onClick={() => onOpenEdit(job)}
+              className="gap-2 text-xs cursor-pointer"
+            >
+              <Edit2 className="size-3.5 text-muted-foreground" />
+              <span>Edit application</span>
+            </DropdownMenuItem>
+            {baseResumeId && (
+              <>
+                <DropdownMenuItem
+                  onClick={() => onPreviewResume(baseResumeId)}
+                  className="gap-2 text-xs"
+                >
+                  <Eye className="size-3.5" />
+                  Preview resume
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => onSelectResume(baseResumeId)}
+                  className="gap-2 text-xs"
+                >
+                  <FileText className="size-3.5" />
+                  Edit resume
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() =>
+                    onTailorResumeForJob(baseResumeId, job.company, job.role, job.id)
+                  }
+                  className="gap-2 text-xs cursor-pointer"
+                >
+                  <Copy className="size-3.5 text-muted-foreground" />
+                  <span>Duplicate & tailor resume</span>
+                </DropdownMenuItem>
+              </>
+            )}
+            {!baseResumeId && hasResumes && (
+              <DropdownMenuItem
+                onClick={() => onOpenEdit(job, 'resume')}
+                className="gap-2 text-xs"
+              >
+                <FileText className="size-3.5" />
+                Link resume
+              </DropdownMenuItem>
+            )}
+            {job.jobUrl && (
+              <DropdownMenuItem
+                onClick={() => window.open(job.jobUrl, '_blank', 'noopener,noreferrer')}
+                className="gap-2 text-xs cursor-pointer"
+              >
+                <ExternalLink className="size-3.5 text-muted-foreground" />
+                <span>Open job posting</span>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            {isArchived ? (
+              <DropdownMenuItem
+                onClick={() =>
+                  job.archivedFrom
+                    ? onMoveJob(job, job.archivedFrom, job.progressStage)
+                    : onOpenEdit(job)
+                }
+                className="gap-2 text-xs cursor-pointer"
+              >
+                <Restore className="size-3.5 text-muted-foreground" />
+                <span>Restore application</span>
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem
+                onClick={() => onArchiveJob(job)}
+                className="gap-2 text-xs cursor-pointer"
+              >
+                <Archive className="size-3.5 text-muted-foreground" />
+                <span>Archive</span>
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              onClick={() => onDeleteJobRequest(job)}
+              className="gap-2 text-xs text-destructive focus:text-destructive cursor-pointer"
+            >
+              <Trash2 className="size-3.5" />
+              <span>Delete</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        )}
+      </DropdownMenu>
+    );
+  }
+);
+JobActionsMenu.displayName = 'JobActionsMenu';
+
+interface KanbanCardProps {
+  job: JobApplication;
+  todayUtcMs: number;
+  hasResumes: boolean;
+  onDragStartCard: (jobId: string) => void;
+  onDragEndCard: () => void;
+  onMoveJob: (job: JobApplication, status: ActiveJobStatus, step?: JobProgressStage) => void;
+  onOpenEdit: (job: JobApplication, field?: 'resume' | 'schedule') => void;
+  onPreviewResume: (resumeId: string) => void;
+  onSelectResume: (resumeId: string) => void;
+  onTailorResumeForJob: (
+    baseResumeId: string,
+    company: string,
+    role: string,
+    jobId?: string
+  ) => string | null;
+  onArchiveJob: (job: JobApplication) => void;
+  onDeleteJobRequest: (job: JobApplication) => void;
+}
+
+const KanbanCard = React.memo<KanbanCardProps>(
+  ({
+    job,
+    todayUtcMs,
+    hasResumes,
+    onDragStartCard,
+    onDragEndCard,
+    onMoveJob,
+    onOpenEdit,
+    onPreviewResume,
+    onSelectResume,
+    onTailorResumeForJob,
+    onArchiveJob,
+    onDeleteJobRequest,
+  }) => {
+    const scheduled = scheduleDate(job.interviewDate);
+    const past = Boolean(scheduled && +scheduled < todayUtcMs);
+
+    return (
+      <Card
+        draggable
+        onDragStart={() => onDragStartCard(job.id)}
+        onDragEnd={onDragEndCard}
+        className="group relative flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 transition-[border-color,box-shadow] duration-150 ease-out [@media(hover:hover)]:hover:border-foreground/20 [@media(hover:hover)]:hover:shadow-sm"
+      >
+        <header className="flex items-center justify-between gap-2 border-b border-border">
+          <StageDropdown job={job} board={true} onMoveJob={onMoveJob} />
+          <JobActionsMenu
+            job={job}
+            hasResumes={hasResumes}
+            onOpenEdit={onOpenEdit}
+            onPreviewResume={onPreviewResume}
+            onSelectResume={onSelectResume}
+            onTailorResumeForJob={onTailorResumeForJob}
+            onMoveJob={onMoveJob}
+            onArchiveJob={onArchiveJob}
+            onDeleteJobRequest={onDeleteJobRequest}
+          />
+        </header>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-bold tracking-tight text-foreground">
+              <button
+                type="button"
+                onClick={() => onOpenEdit(job)}
+                className="line-clamp-2 max-w-full break-words text-left hover:underline hover:underline-offset-4"
+                title={`Edit ${job.role} at ${job.company}`}
+              >
+                {job.role}
+              </button>
+            </h3>
+            <div className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+              <span className="truncate">{job.company}</span>
+              {job.jobUrl && (
+                <a
+                  href={job.jobUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open job posting"
+                  aria-label={`Open job posting for ${job.role} at ${job.company}`}
+                  className="relative inline-flex text-muted-foreground hover:text-primary after:absolute after:-inset-1.5 after:content-['']"
+                >
+                  <ExternalLink className="size-3 shrink-0" />
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {job.status === 'on_progress' ? (
+          <div className="flex min-w-0 items-center gap-2">
+            {scheduled && job.interviewDate ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenEdit(job, 'schedule')}
+                  aria-label={`Edit schedule: ${eventLabel(job)}, ${formatAppliedDate(job.interviewDate)}`}
+                  className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded text-left hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'flex min-w-10 shrink-0 flex-col items-center rounded-lg px-1.5 py-1 tabular-nums',
+                      past
+                        ? 'bg-muted text-muted-foreground'
+                        : 'bg-accent text-accent-foreground'
+                    )}
+                  >
+                    <span className="text-[10px] uppercase">{formatUtcShortMonth(scheduled)}</span>
+                    <strong className="text-base leading-5">{scheduled.getUTCDate()}</strong>
+                  </span>
+                  <span className="min-w-0 text-xs font-semibold">
+                    {past ? 'Past schedule' : 'Scheduled'}
+                    <span className="block font-normal text-muted-foreground">
+                      {scheduled.getUTCFullYear()}
+                    </span>
+                  </span>
+                </button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-11 shrink-0"
+                  title="Add to calendar (.ics)"
+                  aria-label={`Add ${eventLabel(job)} at ${job.company} to calendar (.ics)`}
+                  onClick={() => downloadJobCalendar(job)}
+                >
+                  <CalendarPlus className="size-4" />
+                </Button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onOpenEdit(job, 'schedule')}
+                className="inline-flex min-h-11 items-center gap-2 rounded px-1 text-xs font-semibold text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <CalendarPlus className="size-4" />
+                Set schedule
+              </button>
+            )}
+          </div>
+        ) : (job.status === 'offering' || job.status === 'rejected') &&
+          scheduled &&
+          job.interviewDate ? (
+          <p className="text-xs text-muted-foreground">
+            {job.progressStage ? JOB_PROGRESS_STAGE_LABELS[job.progressStage] : 'Interview or test'}{' '}
+            · <time dateTime={job.interviewDate}>{formatAppliedDate(job.interviewDate)}</time>
+          </p>
+        ) : null}
+        <footer className="mt-auto border-t border-border pt-2 text-xs text-muted-foreground tabular-nums">
+          {job.appliedDate ? (
+            <>
+              Applied <time dateTime={job.appliedDate}>{formatAppliedDate(job.appliedDate)}</time>
+            </>
+          ) : (
+            'Applied date not set'
+          )}
+        </footer>
+      </Card>
+    );
+  }
+);
+KanbanCard.displayName = 'KanbanCard';
+
+interface KanbanColumnProps {
+  colStatus: ActiveJobStatus;
+  colJobs: JobApplication[];
+  isDropTarget: boolean;
+  todayUtcMs: number;
+  hasResumes: boolean;
+  onCreateInStage: (stage: ActiveJobStatus) => void;
+  onColumnDragOver: (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => void;
+  onColumnDragLeave: (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => void;
+  onColumnDrop: (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => void;
+  onDragStartCard: (jobId: string) => void;
+  onDragEndCard: () => void;
+  onMoveJob: (job: JobApplication, status: ActiveJobStatus, step?: JobProgressStage) => void;
+  onOpenEdit: (job: JobApplication, field?: 'resume' | 'schedule') => void;
+  onPreviewResume: (resumeId: string) => void;
+  onSelectResume: (resumeId: string) => void;
+  onTailorResumeForJob: (
+    baseResumeId: string,
+    company: string,
+    role: string,
+    jobId?: string
+  ) => string | null;
+  onArchiveJob: (job: JobApplication) => void;
+  onDeleteJobRequest: (job: JobApplication) => void;
+}
+
+const KanbanColumn = React.memo<KanbanColumnProps>(
+  ({
+    colStatus,
+    colJobs,
+    isDropTarget,
+    todayUtcMs,
+    hasResumes,
+    onCreateInStage,
+    onColumnDragOver,
+    onColumnDragLeave,
+    onColumnDrop,
+    onDragStartCard,
+    onDragEndCard,
+    onMoveJob,
+    onOpenEdit,
+    onPreviewResume,
+    onSelectResume,
+    onTailorResumeForJob,
+    onArchiveJob,
+    onDeleteJobRequest,
+  }) => (
+    <div
+      data-stage={colStatus}
+      onDragOver={(e) => onColumnDragOver(e, colStatus)}
+      onDragLeave={(e) => onColumnDragLeave(e, colStatus)}
+      onDrop={(e) => onColumnDrop(e, colStatus)}
+      className={cn(
+        'job-lane flex min-w-0 flex-col rounded-xl p-2',
+        isDropTarget && 'ring-2 ring-inset ring-primary'
+      )}
+    >
+      {/* Column Header */}
+      <div className="mb-2 flex items-center justify-between px-1">
+        <h2
+          className="job-stage-badge"
+          aria-label={`${JOB_STATUS_LABELS[colStatus]}, ${colJobs.length} ${
+            colJobs.length === 1 ? 'application' : 'applications'
+          }`}
+        >
+          <span>{JOB_STATUS_LABELS[colStatus]}</span>
+          <span className="job-stage-count">{colJobs.length}</span>
+        </h2>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={() => onCreateInStage(colStatus)}
+          className="relative size-7 text-muted-foreground hover:text-foreground after:absolute after:-inset-2 after:content-['']"
+          title={`Add application to ${JOB_STATUS_LABELS[colStatus]}`}
+          aria-label={`Add application to ${JOB_STATUS_LABELS[colStatus]}`}
+        >
+          <Plus className="size-3.5" />
+        </Button>
+      </div>
+
+      {/* Column Cards */}
+      <div className="flex flex-col gap-2">
+        {colJobs.length === 0 ? (
+          <div className="px-1 pb-4 pt-2">
+            <p className="text-xs text-muted-foreground">
+              No applications in {JOB_STATUS_LABELS[colStatus].toLowerCase()}
+            </p>
+          </div>
+        ) : (
+          colJobs.map((job) => (
+            <KanbanCard
+              key={job.id}
+              job={job}
+              todayUtcMs={todayUtcMs}
+              hasResumes={hasResumes}
+              onDragStartCard={onDragStartCard}
+              onDragEndCard={onDragEndCard}
+              onMoveJob={onMoveJob}
+              onOpenEdit={onOpenEdit}
+              onPreviewResume={onPreviewResume}
+              onSelectResume={onSelectResume}
+              onTailorResumeForJob={onTailorResumeForJob}
+              onArchiveJob={onArchiveJob}
+              onDeleteJobRequest={onDeleteJobRequest}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  )
+);
+KanbanColumn.displayName = 'KanbanColumn';
 
 const readStoredValue = <T extends string>(
   key: string,
@@ -154,7 +672,9 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
   const [editingJob, setEditingJob] = useState<JobApplication | null>(null);
   const [defaultFormStatus, setDefaultFormStatus] = useState<ActiveJobStatus>('applied');
   const [deletingJob, setDeletingJob] = useState<JobApplication | null>(null);
-  const [draggedJobId, setDraggedJobId] = useState<string | null>(null);
+  const draggedJobIdRef = useRef<string | null>(null);
+  const dragOverStatusRef = useRef<ActiveJobStatus | null>(null);
+  const [isDraggingWithFilter, setIsDraggingWithFilter] = useState(false);
   const [dragOverStatus, setDragOverStatus] = useState<ActiveJobStatus | null>(null);
   const [lastArchived, setLastArchived] = useState<{
     id: string;
@@ -163,15 +683,34 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
     prevProgressStage?: JobProgressStage;
   } | null>(null);
 
+  const jobsRef = useRef(jobs);
+  jobsRef.current = jobs;
+  const statusFilterRef = useRef(statusFilter);
+  statusFilterRef.current = statusFilter;
+
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [focusField, setFocusField] = useState<'resume' | 'schedule'>();
   const [moveNotice, setMoveNotice] = useState<{ id: string; text: string } | null>(null);
-  const moveJob = (job: JobApplication, status: ActiveJobStatus, step?: JobProgressStage) => {
-    if (job.status === status && job.progressStage === step) return;
-    onUpdateJobStatus(job.id, status, step);
-    setMoveNotice({ id: job.id, text: `${job.role} at ${job.company}: ${step ? JOB_PROGRESS_STAGE_LABELS[step] : JOB_STATUS_LABELS[status]}.` });
-    requestAnimationFrame(() => (document.getElementById(`move-${job.id}`) ?? document.getElementById('view-moved-job') ?? headingRef.current)?.focus());
-  };
+  const moveJob = useCallback(
+    (job: JobApplication, status: ActiveJobStatus, step?: JobProgressStage) => {
+      if (job.status === status && job.progressStage === step) return;
+      onUpdateJobStatus(job.id, status, step);
+      setMoveNotice({
+        id: job.id,
+        text: `${job.role} at ${job.company}: ${
+          step ? JOB_PROGRESS_STAGE_LABELS[step] : JOB_STATUS_LABELS[status]
+        }.`,
+      });
+      requestAnimationFrame(() =>
+        (
+          document.getElementById(`move-${job.id}`) ??
+          document.getElementById('view-moved-job') ??
+          headingRef.current
+        )?.focus()
+      );
+    },
+    [onUpdateJobStatus]
+  );
 
   useEffect(() => {
     writeStoredValue(JOB_VIEW_STORAGE_KEY, viewMode);
@@ -181,13 +720,13 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
     writeStoredValue(JOB_SORT_STORAGE_KEY, sortBy);
   }, [sortBy]);
 
-  const switchArchivedView = (nextArchived: boolean) => {
+  const switchArchivedView = useCallback((nextArchived: boolean) => {
     setShowArchivedView(nextArchived);
     setSearchQuery('');
     requestAnimationFrame(() => {
       headingRef.current?.focus();
     });
-  };
+  }, []);
 
   const resumeMap = useMemo(() => {
     const map = new Map<string, ResumeDocument>();
@@ -221,11 +760,38 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
     return { total: activeJobs.length, applied, onProgress, rejected, offering };
   }, [activeJobs]);
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const { todayIso, todayUtcMs } = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const d = now.getDate();
+    return {
+      todayIso: `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+      todayUtcMs: Date.UTC(y, m, d),
+    };
+  }, []);
+
+  const jobSearchIndex = useMemo(() => {
+    const index = new Map<string, string>();
+    for (const job of jobs) {
+      const linkedTitle = job.resumeId ? resumeMap.get(job.resumeId)?.title || '' : '';
+      const stageText = job.progressStage ? JOB_PROGRESS_STAGE_LABELS[job.progressStage] : '';
+      const typeText = EMPLOYMENT_TYPE_LABELS[job.employmentType] || '';
+      const workModeText = WORK_MODE_LABELS[job.workMode] || '';
+      const platformText = job.jobPlatform ? JOB_PLATFORM_LABELS[job.jobPlatform] : '';
+      const industryText = job.industry ? JOB_INDUSTRY_LABELS[job.industry] : '';
+      index.set(
+        job.id,
+        `${job.company} ${job.role} ${job.location} ${job.notes} ${linkedTitle} ${stageText} ${typeText} ${workModeText} ${platformText} ${industryText}`.toLowerCase()
+      );
+    }
+    return index;
+  }, [jobs, resumeMap]);
+
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const normalizedQuery = deferredSearchQuery.trim().toLowerCase();
 
   const visibleActiveJobs = useMemo(() => {
-    const now = new Date();
-    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const filtered = activeJobs.filter((job) => {
       if (filters.status !== 'all' && job.status !== filters.status) return false;
       if (
@@ -252,62 +818,92 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
         if (jobYear !== yearFilter) return false;
       }
       if (!normalizedQuery) return true;
-      const linkedTitle = job.resumeId ? resumeMap.get(job.resumeId)?.title || '' : '';
-      const stageText = job.progressStage ? JOB_PROGRESS_STAGE_LABELS[job.progressStage] : '';
-      const typeText = EMPLOYMENT_TYPE_LABELS[job.employmentType] || '';
-      const workModeText = WORK_MODE_LABELS[job.workMode] || '';
-      const platformText = job.jobPlatform ? JOB_PLATFORM_LABELS[job.jobPlatform] : '';
-      const industryText = job.industry ? JOB_INDUSTRY_LABELS[job.industry] : '';
-      const haystack = `${job.company} ${job.role} ${job.location} ${job.notes} ${linkedTitle} ${stageText} ${typeText} ${workModeText} ${platformText} ${industryText}`.toLowerCase();
-      return haystack.includes(normalizedQuery);
+      return (jobSearchIndex.get(job.id) ?? '').includes(normalizedQuery);
     });
     return sortJobs(filtered, sortBy);
-  }, [activeJobs, filters, dateFilter, yearFilter, normalizedQuery, sortBy, resumeMap]);
+  }, [activeJobs, filters, dateFilter, yearFilter, normalizedQuery, sortBy, todayIso, jobSearchIndex]);
 
   const visibleArchivedJobs = useMemo(() => {
+    if (!showArchivedView) return EMPTY_JOBS;
     const filtered = archivedJobs.filter((job) => {
       if (!normalizedQuery) return true;
-      const linkedTitle = job.resumeId ? resumeMap.get(job.resumeId)?.title || '' : '';
-      const platformText = job.jobPlatform ? JOB_PLATFORM_LABELS[job.jobPlatform] : '';
-      const industryText = job.industry ? JOB_INDUSTRY_LABELS[job.industry] : '';
-      const haystack = `${job.company} ${job.role} ${job.location} ${job.notes} ${linkedTitle} ${platformText} ${industryText}`.toLowerCase();
-      return haystack.includes(normalizedQuery);
+      return (jobSearchIndex.get(job.id) ?? '').includes(normalizedQuery);
     });
     return sortJobs(filtered, sortBy);
-  }, [archivedJobs, normalizedQuery, sortBy, resumeMap]);
+  }, [showArchivedView, archivedJobs, normalizedQuery, sortBy, jobSearchIndex]);
+
+  const prevJobsByStatusRef = useRef<Record<ActiveJobStatus, JobApplication[]>>({
+    applied: [],
+    on_progress: [],
+    offering: [],
+    rejected: [],
+  });
+
+  const jobsByStatus = useMemo(() => {
+    const next: Record<ActiveJobStatus, JobApplication[]> = {
+      applied: [],
+      on_progress: [],
+      offering: [],
+      rejected: [],
+    };
+    for (const job of visibleActiveJobs) {
+      if (job.status !== 'archived') {
+        next[job.status].push(job);
+      }
+    }
+    const prev = prevJobsByStatusRef.current;
+    for (const status of BOARD_JOB_STATUSES) {
+      const prevArr = prev[status];
+      const nextArr = next[status];
+      if (
+        prevArr.length === nextArr.length &&
+        prevArr.every((item, idx) => item === nextArr[idx])
+      ) {
+        next[status] = prevArr;
+      }
+    }
+    prevJobsByStatusRef.current = next;
+    return next;
+  }, [visibleActiveJobs]);
 
   const boardColumns: readonly ActiveJobStatus[] = useMemo(
-    () => (statusFilter !== 'all' && !draggedJobId ? [statusFilter] : BOARD_JOB_STATUSES),
-    [statusFilter, draggedJobId]
+    () => (statusFilter !== 'all' && !isDraggingWithFilter ? [statusFilter] : BOARD_JOB_STATUSES),
+    [statusFilter, isDraggingWithFilter]
   );
 
-  const openCreateModal = (initialStage: ActiveJobStatus = 'applied') => {
+  const openCreateModal = useCallback((initialStage: ActiveJobStatus = 'applied') => {
     setFocusField(undefined);
     setEditingJob(null);
     setDefaultFormStatus(initialStage);
     setIsFormOpen(true);
-  };
+  }, []);
 
-  const openEditModal = (job: JobApplication, field?: 'resume' | 'schedule') => {
-    setFocusField(field);
-    setEditingJob(job);
-    setDefaultFormStatus(job.status === 'archived' ? 'applied' : job.status);
-    setIsFormOpen(true);
-  };
+  const openEditModal = useCallback(
+    (job: JobApplication, field?: 'resume' | 'schedule') => {
+      setFocusField(field);
+      setEditingJob(job);
+      setDefaultFormStatus(job.status === 'archived' ? 'applied' : job.status);
+      setIsFormOpen(true);
+    },
+    []
+  );
 
-  const handleArchiveJob = (job: JobApplication) => {
-    setMoveNotice(null);
-    if (job.status === 'archived') return;
-    setLastArchived({
-      id: job.id,
-      label: `${job.role} at ${job.company}`,
-      prevStatus: job.status,
-      prevProgressStage: job.progressStage,
-    });
-    onUpdateJobStatus(job.id, 'archived');
-  };
+  const handleArchiveJob = useCallback(
+    (job: JobApplication) => {
+      setMoveNotice(null);
+      if (job.status === 'archived') return;
+      setLastArchived({
+        id: job.id,
+        label: `${job.role} at ${job.company}`,
+        prevStatus: job.status,
+        prevProgressStage: job.progressStage,
+      });
+      onUpdateJobStatus(job.id, 'archived');
+    },
+    [onUpdateJobStatus]
+  );
 
-  const handleUndoArchive = () => {
+  const handleUndoArchive = useCallback(() => {
     if (!lastArchived) return;
     onUpdateJobStatus(
       lastArchived.id,
@@ -315,7 +911,118 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
       lastArchived.prevProgressStage
     );
     setLastArchived(null);
-  };
+  }, [lastArchived, onUpdateJobStatus]);
+
+  const handleDragStartCard = useCallback((jobId: string) => {
+    draggedJobIdRef.current = jobId;
+    if (statusFilterRef.current !== 'all') {
+      requestAnimationFrame(() => setIsDraggingWithFilter(true));
+    }
+  }, []);
+
+  const handleDragEndCard = useCallback(() => {
+    draggedJobIdRef.current = null;
+    dragOverStatusRef.current = null;
+    setDragOverStatus(null);
+    setIsDraggingWithFilter(false);
+  }, []);
+
+  const handleColumnDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => {
+      if (!draggedJobIdRef.current) return;
+      e.preventDefault();
+      if (dragOverStatusRef.current !== colStatus) {
+        dragOverStatusRef.current = colStatus;
+        setDragOverStatus(colStatus);
+      }
+    },
+    []
+  );
+
+  const handleColumnDragLeave = useCallback(
+    (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => {
+      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) {
+        return;
+      }
+      if (e.relatedTarget === null) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom
+        ) {
+          return;
+        }
+      }
+      if (dragOverStatusRef.current === colStatus) {
+        dragOverStatusRef.current = null;
+        setDragOverStatus(null);
+      }
+    },
+    []
+  );
+
+  const handleColumnDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => {
+      e.preventDefault();
+      dragOverStatusRef.current = null;
+      setDragOverStatus(null);
+      setIsDraggingWithFilter(false);
+      const draggedId = draggedJobIdRef.current;
+      draggedJobIdRef.current = null;
+      if (draggedId) {
+        const job = jobsRef.current.find((j) => j.id === draggedId);
+        if (job && job.status !== colStatus) {
+          moveJob(job, colStatus);
+          if (colStatus === 'on_progress' && !job.progressStage) {
+            requestAnimationFrame(() =>
+              document
+                .getElementById(`move-${job.id}`)
+                ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+            );
+          }
+        }
+      }
+    },
+    [moveJob]
+  );
+
+  const handleCloseFilter = useCallback(() => setIsFilterOpen(false), []);
+  const handleCloseForm = useCallback(() => setIsFormOpen(false), []);
+  const handleClearPeriod = useCallback(() => setPeriodFilter(null), []);
+  const handleResetFiltersOnly = useCallback(() => {
+    setFilters(DEFAULT_JOB_FILTERS);
+    setPeriodFilter(null);
+  }, []);
+  const handleStatsFilterChange = useCallback((nextStatus: ActiveJobStatus | 'all') => {
+    setFilters((prev) => ({
+      ...prev,
+      status: nextStatus,
+      progressStage:
+        nextStatus === 'all' || nextStatus === 'on_progress' ? prev.progressStage : 'all',
+    }));
+  }, []);
+  const handleDateFilterChange = useCallback(
+    (date: string | null) => setPeriodFilter(date ? { date } : null),
+    []
+  );
+  const handleYearFilterChange = useCallback(
+    (year: number | null) => setPeriodFilter(year === null ? null : { year }),
+    []
+  );
+  const handleTailorFromModal = useCallback(
+    (baseResumeId: string, company: string, role: string) =>
+      onTailorResumeForJob(baseResumeId, company, role),
+    [onTailorResumeForJob]
+  );
+  const handleOpenResumeFromModal = useCallback(
+    (resumeId: string) => {
+      setIsFormOpen(false);
+      onSelectResume(resumeId);
+    },
+    [onSelectResume]
+  );
 
   const currentSortLabel =
     JOB_SORT_OPTIONS.find((opt) => opt.key === sortBy)?.label ?? 'Last updated';
@@ -335,173 +1042,12 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
       ? String(yearFilter)
       : null;
   const hasActiveFilters = Boolean(normalizedQuery) || activeFilterCount > 0;
-  const clearAllFilters = (includeSearch = false) => {
+  const hasResumes = resumes.length > 0;
+  const clearAllFilters = useCallback((includeSearch = false) => {
     setFilters(DEFAULT_JOB_FILTERS);
     setPeriodFilter(null);
     if (includeSearch) setSearchQuery('');
-  };
-
-  const renderStageDropdown = (job: JobApplication, board = false) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          className={board ? 'inline-flex min-h-11 items-center gap-2 rounded px-1 text-xs font-semibold text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring' : cn(
-            'relative inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors after:absolute after:-inset-1.5 after:content-[""]',
-            getStatusPillClasses(job.status)
-          )}
-          title={`Change status: ${applicationStatusLabel(job)}`}
-          id={`move-${job.id}`}
-          aria-label={`Change status for ${job.role} at ${job.company}: ${applicationStatusLabel(job)}`}
-        >
-          <span>{applicationStatusLabel(job)}</span>
-          <ChevronDown className="size-3 opacity-70 shrink-0" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-52">
-        {(() => {
-          const current = applicationStatusLabel(job);
-          const stageRowClasses = (st: ActiveJobStatus, isSelected: boolean) => {
-            switch (st) {
-              case 'applied':
-                return isSelected
-                  ? 'bg-violet-100/80 text-violet-800 focus:bg-violet-100 focus:text-violet-800'
-                  : 'text-foreground focus:bg-violet-50 focus:text-violet-800';
-              case 'on_progress':
-                return isSelected
-                  ? 'bg-accent text-primary focus:bg-accent focus:text-primary'
-                  : 'text-foreground focus:bg-accent focus:text-primary';
-              case 'offering':
-                return isSelected
-                  ? 'bg-emerald-100/80 text-emerald-800 focus:bg-emerald-100 focus:text-emerald-800'
-                  : 'text-foreground focus:bg-emerald-50 focus:text-emerald-800';
-              case 'rejected':
-                return isSelected
-                  ? 'bg-rose-100/80 text-rose-800 focus:bg-rose-100 focus:text-rose-800'
-                  : 'text-foreground focus:bg-rose-50 focus:text-rose-800';
-            }
-          };
-          const item = (choice: (typeof JOB_STATUS_CHOICES)[number]) => {
-            const isSelected = choice.label === current;
-            return (
-              <DropdownMenuItem
-                key={choice.value}
-                onClick={() => moveJob(job, choice.status, choice.step)}
-                className={cn(
-                  'flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs cursor-pointer',
-                  isSelected ? 'font-bold' : 'font-normal',
-                  stageRowClasses(choice.status, isSelected)
-                )}
-              >
-                <span aria-current={isSelected || undefined}>{choice.label}</span>
-                {isSelected && <Check className="size-3.5 shrink-0" />}
-              </DropdownMenuItem>
-            );
-          };
-          return (
-            <>
-              {JOB_STATUS_CHOICES.filter((c) => c.status === 'applied').map(item)}
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
-                  In progress
-                </DropdownMenuLabel>
-                {JOB_STATUS_CHOICES.filter((c) => c.status === 'on_progress').map(item)}
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
-                  Outcome
-                </DropdownMenuLabel>
-                {JOB_STATUS_CHOICES.filter(
-                  (c) => c.status === 'offering' || c.status === 'rejected'
-                ).map(item)}
-              </DropdownMenuGroup>
-            </>
-          );
-        })()}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-
-  const renderJobActionsMenu = (job: JobApplication) => {
-    const baseResumeId = job.resumeId;
-    const isArchived = job.status === 'archived';
-    return (
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="relative size-7 shrink-0 rounded-lg text-muted-foreground after:absolute after:-inset-2 after:content-[''] hover:text-foreground"
-            title="More actions"
-            aria-label={`More actions for ${job.role} at ${job.company}`}
-          >
-            <MoreVertical className="size-4" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-52">
-          <DropdownMenuItem
-            onClick={() => openEditModal(job)}
-            className="gap-2 text-xs cursor-pointer"
-          >
-            <Edit2 className="size-3.5 text-muted-foreground" />
-            <span>Edit application</span>
-          </DropdownMenuItem>
-          {baseResumeId && (
-            <>
-            <DropdownMenuItem onClick={() => onPreviewResume(baseResumeId)} className="gap-2 text-xs"><Eye className="size-3.5" />Preview resume</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => onSelectResume(baseResumeId)} className="gap-2 text-xs"><FileText className="size-3.5" />Edit resume</DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() =>
-                onTailorResumeForJob(baseResumeId, job.company, job.role, job.id)
-              }
-              className="gap-2 text-xs cursor-pointer"
-            >
-              <Copy className="size-3.5 text-muted-foreground" />
-              <span>Duplicate & tailor resume</span>
-            </DropdownMenuItem>
-            </>
-          )}
-          {!baseResumeId && resumes.length > 0 && <DropdownMenuItem onClick={() => openEditModal(job, 'resume')} className="gap-2 text-xs"><FileText className="size-3.5" />Link resume</DropdownMenuItem>}
-          {job.jobUrl && (
-            <DropdownMenuItem
-              onClick={() => window.open(job.jobUrl, '_blank', 'noopener,noreferrer')}
-              className="gap-2 text-xs cursor-pointer"
-            >
-              <ExternalLink className="size-3.5 text-muted-foreground" />
-              <span>Open job posting</span>
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuSeparator />
-          {isArchived ? (
-            <DropdownMenuItem
-              onClick={() => job.archivedFrom ? moveJob(job, job.archivedFrom, job.progressStage) : openEditModal(job)}
-              className="gap-2 text-xs cursor-pointer"
-            >
-              <Restore className="size-3.5 text-muted-foreground" />
-              <span>Restore application</span>
-            </DropdownMenuItem>
-          ) : (
-            <DropdownMenuItem
-              onClick={() => handleArchiveJob(job)}
-              className="gap-2 text-xs cursor-pointer"
-            >
-              <Archive className="size-3.5 text-muted-foreground" />
-              <span>Archive</span>
-            </DropdownMenuItem>
-          )}
-          <DropdownMenuItem
-            onClick={() => setDeletingJob(job)}
-            className="gap-2 text-xs text-destructive focus:text-destructive cursor-pointer"
-          >
-            <Trash2 className="size-3.5" />
-            <span>Delete</span>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    );
-  };
+  }, []);
 
   return (
     <>
@@ -798,8 +1344,7 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
                             <span
                               className={cn(
                                 'mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium',
-                                job.interviewDate.slice(0, 10) >=
-                                  new Date().toISOString().slice(0, 10)
+                                job.interviewDate.slice(0, 10) >= todayIso
                                   ? 'text-primary'
                                   : 'text-muted-foreground'
                               )}
@@ -874,20 +1419,11 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
             stats={stats}
             jobs={activeJobs}
             activeFilter={statusFilter}
-            onFilterChange={(nextStatus) =>
-              setFilters((prev) => ({
-                ...prev,
-                status: nextStatus,
-                progressStage:
-                  nextStatus === 'all' || nextStatus === 'on_progress'
-                    ? prev.progressStage
-                    : 'all',
-              }))
-            }
+            onFilterChange={handleStatsFilterChange}
             selectedDate={dateFilter}
-            onDateFilterChange={(date) => setPeriodFilter(date ? { date } : null)}
+            onDateFilterChange={handleDateFilterChange}
             selectedYearFilter={yearFilter}
-            onYearFilterChange={(year) => setPeriodFilter(year === null ? null : { year })}
+            onYearFilterChange={handleYearFilterChange}
           />
           <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-3">
             <div className="relative w-full sm:flex-1 sm:min-w-0">
@@ -1079,152 +1615,29 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
             </Card>
           ) : viewMode === 'board' ? (
             <div className="job-board" role="region" aria-label="Application board" tabIndex={0}>
-              {boardColumns.map((colStatus) => {
-                const colJobs = visibleActiveJobs.filter((j) => j.status === colStatus);
-                const isDropTarget = dragOverStatus === colStatus;
-
-                return (
-                  <div
-                    key={colStatus}
-                    data-stage={colStatus}
-                    onDragOver={(e) => {
-                      if (!draggedJobId) return;
-                      e.preventDefault();
-                      if (dragOverStatus !== colStatus) {
-                        setDragOverStatus(colStatus);
-                      }
-                    }}
-                    onDragLeave={(e) => {
-                      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
-                      if (dragOverStatus === colStatus) {
-                        setDragOverStatus(null);
-                      }
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDragOverStatus(null);
-                      if (draggedJobId) {
-                        const job = jobs.find(j => j.id === draggedJobId);
-                        if (job && job.status !== colStatus) {
-                          moveJob(job, colStatus);
-                          if (colStatus === 'on_progress' && !job.progressStage) {
-                            requestAnimationFrame(() => document.getElementById(`move-${job.id}`)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })));
-                          }
-                        }
-                        setDraggedJobId(null);
-                      }
-                    }}
-                    className={cn(
-                      'job-lane flex min-w-0 flex-col rounded-xl p-2',
-                      isDropTarget && 'ring-2 ring-inset ring-primary'
-                    )}
-                  >
-                    {/* Column Header */}
-                    <div className="mb-2 flex items-center justify-between px-1">
-                      <h2 className="job-stage-badge" aria-label={`${JOB_STATUS_LABELS[colStatus]}, ${colJobs.length} ${colJobs.length === 1 ? 'application' : 'applications'}`}>
-                        <span>{JOB_STATUS_LABELS[colStatus]}</span>
-                        <span className="job-stage-count">{colJobs.length}</span>
-                      </h2>
-
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => openCreateModal(colStatus)}
-                        className="relative size-7 text-muted-foreground hover:text-foreground after:absolute after:-inset-2 after:content-['']"
-                        title={`Add application to ${JOB_STATUS_LABELS[colStatus]}`}
-                        aria-label={`Add application to ${JOB_STATUS_LABELS[colStatus]}`}
-                      >
-                        <Plus className="size-3.5" />
-                      </Button>
-                    </div>
-
-                    {/* Column Cards */}
-                    <div className="flex flex-col gap-2">
-                      {colJobs.length === 0 ? (
-                        <div className="px-1 pb-4 pt-2">
-                          <p className="text-xs text-muted-foreground">
-                            No applications in {JOB_STATUS_LABELS[colStatus].toLowerCase()}
-                          </p>
-                        </div>
-                      ) : (
-                        colJobs.map((job) => {
-                          const scheduled = scheduleDate(job.interviewDate);
-                          const today = new Date();
-                          const past = scheduled && +scheduled < Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
-
-                          return (
-                            <Card
-                              key={job.id}
-                              draggable
-                              onDragStart={() => setDraggedJobId(job.id)}
-                              onDragEnd={() => {
-                                setDraggedJobId(null);
-                                setDragOverStatus(null);
-                              }}
-                              className="group relative flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 transition-[border-color,box-shadow] duration-150 ease-out [@media(hover:hover)]:hover:border-foreground/20 [@media(hover:hover)]:hover:shadow-sm"
-                            >
-                              <header className="flex items-center justify-between gap-2 border-b border-border">
-                                {renderStageDropdown(job, true)}
-                                {renderJobActionsMenu(job)}
-                              </header>
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0 flex-1">
-                                  <h3 className="text-sm font-bold tracking-tight text-foreground">
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditModal(job)}
-                                      className="line-clamp-2 max-w-full break-words text-left hover:underline hover:underline-offset-4"
-                                      title={`Edit ${job.role} at ${job.company}`}
-                                    >
-                                      {job.role}
-                                    </button>
-                                  </h3>
-                                  <div className="mt-0.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                                    <span className="truncate">{job.company}</span>
-                                    {job.jobUrl && (
-                                      <a
-                                        href={job.jobUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        title="Open job posting"
-                                        aria-label={`Open job posting for ${job.role} at ${job.company}`}
-                                        className="relative inline-flex text-muted-foreground hover:text-primary after:absolute after:-inset-1.5 after:content-['']"
-                                      >
-                                        <ExternalLink className="size-3 shrink-0" />
-                                      </a>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-
-                               {job.status === 'on_progress' ? <>
-                               <div className="flex min-w-0 items-center gap-2">
-                                {scheduled && job.interviewDate ? <>
-                                  <button type="button" onClick={() => openEditModal(job, 'schedule')} aria-label={`Edit schedule: ${eventLabel(job)}, ${formatAppliedDate(job.interviewDate)}`} className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded text-left hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-                                    <span aria-hidden="true" className={cn('flex min-w-10 shrink-0 flex-col items-center rounded-lg px-1.5 py-1 tabular-nums', past ? 'bg-muted text-muted-foreground' : 'bg-accent text-accent-foreground')}>
-                                      <span className="text-[10px] uppercase">{scheduled.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })}</span>
-                                      <strong className="text-base leading-5">{scheduled.getUTCDate()}</strong>
-                                    </span>
-                                    <span className="min-w-0 text-xs font-semibold">{past ? 'Past schedule' : 'Scheduled'}<span className="block font-normal text-muted-foreground">{scheduled.getUTCFullYear()}</span></span>
-                                  </button>
-                                  <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0" title="Add to calendar (.ics)" aria-label={`Add ${eventLabel(job)} at ${job.company} to calendar (.ics)`} onClick={() => downloadJobCalendar(job)}><CalendarPlus className="size-4" /></Button>
-                                </> : <button type="button" onClick={() => openEditModal(job, 'schedule')} className="inline-flex min-h-11 items-center gap-2 rounded px-1 text-xs font-semibold text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"><CalendarPlus className="size-4" />Set schedule</button>}
-                              </div>
-                              </> : (job.status === 'offering' || job.status === 'rejected') && scheduled && job.interviewDate ? (
-                                <p className="text-xs text-muted-foreground">{job.progressStage ? JOB_PROGRESS_STAGE_LABELS[job.progressStage] : 'Interview or test'} · <time dateTime={job.interviewDate}>{formatAppliedDate(job.interviewDate)}</time></p>
-                              ) : null}
-                              <footer className="mt-auto border-t border-border pt-2 text-xs text-muted-foreground tabular-nums">
-                                {job.appliedDate ? <>Applied <time dateTime={job.appliedDate}>{formatAppliedDate(job.appliedDate)}</time></> : 'Applied date not set'}
-                              </footer>
-                            </Card>
-                          );
-                        })
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+              {boardColumns.map((colStatus) => (
+                <KanbanColumn
+                  key={colStatus}
+                  colStatus={colStatus}
+                  colJobs={jobsByStatus[colStatus]}
+                  isDropTarget={dragOverStatus === colStatus}
+                  todayUtcMs={todayUtcMs}
+                  hasResumes={hasResumes}
+                  onCreateInStage={openCreateModal}
+                  onColumnDragOver={handleColumnDragOver}
+                  onColumnDragLeave={handleColumnDragLeave}
+                  onColumnDrop={handleColumnDrop}
+                  onDragStartCard={handleDragStartCard}
+                  onDragEndCard={handleDragEndCard}
+                  onMoveJob={moveJob}
+                  onOpenEdit={openEditModal}
+                  onPreviewResume={onPreviewResume}
+                  onSelectResume={onSelectResume}
+                  onTailorResumeForJob={onTailorResumeForJob}
+                  onArchiveJob={handleArchiveJob}
+                  onDeleteJobRequest={setDeletingJob}
+                />
+              ))}
             </div>
           ) : (
             /* List / Table View */
@@ -1295,13 +1708,12 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
 
                       {/* Stage & Sub-stage */}
                       <div className="col-span-1 md:col-span-3 flex flex-wrap items-center gap-1.5">
-                        {renderStageDropdown(job)}
+                        <StageDropdown job={job} board={false} onMoveJob={moveJob} />
                         {job.interviewDate && (
                           <span
                             className={cn(
                               'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums',
-                              job.interviewDate.slice(0, 10) >=
-                                new Date().toISOString().slice(0, 10)
+                              job.interviewDate.slice(0, 10) >= todayIso
                                 ? 'border-primary/25 bg-accent text-primary'
                                 : 'border-border bg-card text-muted-foreground'
                             )}
@@ -1325,7 +1737,7 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
                             <FileText className="size-3.5 text-primary shrink-0" />
                             <span className="truncate">{linkedResume.title}</span>
                           </button>
-                        ) : resumes.length > 0 ? (
+                        ) : hasResumes ? (
                           <button
                             type="button"
                             onClick={() => openEditModal(job, 'resume')}
@@ -1375,7 +1787,17 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
                             <Eye className="size-4" />
                           </Button>
                         )}
-                        {renderJobActionsMenu(job)}
+                        <JobActionsMenu
+                          job={job}
+                          hasResumes={hasResumes}
+                          onOpenEdit={openEditModal}
+                          onPreviewResume={onPreviewResume}
+                          onSelectResume={onSelectResume}
+                          onTailorResumeForJob={onTailorResumeForJob}
+                          onMoveJob={moveJob}
+                          onArchiveJob={handleArchiveJob}
+                          onDeleteJobRequest={setDeletingJob}
+                        />
                       </div>
                     </div>
                   );
@@ -1403,12 +1825,12 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
       {/* Unified Filters Modal */}
       <JobFilterDialog
         isOpen={isFilterOpen}
-        onClose={() => setIsFilterOpen(false)}
+        onClose={handleCloseFilter}
         filters={filters}
         onChange={setFilters}
         periodLabel={periodLabel}
-        onClearPeriod={() => setPeriodFilter(null)}
-        onResetAll={() => clearAllFilters(false)}
+        onClearPeriod={handleClearPeriod}
+        onResetAll={handleResetFiltersOnly}
         activeCount={activeFilterCount}
         resultCount={visibleActiveJobs.length}
       />
@@ -1416,19 +1838,14 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
       {/* Add / Edit Modal */}
       <JobFormDialog
         isOpen={isFormOpen}
-        onClose={() => setIsFormOpen(false)}
+        onClose={handleCloseForm}
         initialJob={editingJob}
         defaultStatus={defaultFormStatus}
         focusField={focusField}
         resumes={resumes}
         onSave={onSaveJob}
-        onTailorResume={(baseResumeId, company, role) =>
-          onTailorResumeForJob(baseResumeId, company, role)
-        }
-        onOpenResumeEditor={(resumeId) => {
-          setIsFormOpen(false);
-          onSelectResume(resumeId);
-        }}
+        onTailorResume={handleTailorFromModal}
+        onOpenResumeEditor={handleOpenResumeFromModal}
       />
 
       {/* Delete Confirmation Modal */}
