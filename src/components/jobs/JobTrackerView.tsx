@@ -465,10 +465,13 @@ const KanbanCard = React.memo<KanbanCardProps>(
                     <strong className="text-base leading-5">{scheduled.getUTCDate()}</strong>
                   </span>
                   <span className="min-w-0 text-xs font-semibold">
-                    {past ? 'Past schedule' : 'Scheduled'}
-                    <span className="block font-normal text-muted-foreground">
+                    <span className="block truncate">{past ? 'Past schedule' : 'Scheduled'}</span>
+                    <time
+                      dateTime={job.interviewDate}
+                      className="block font-normal text-muted-foreground tabular-nums"
+                    >
                       {scheduled.getUTCFullYear()}
-                    </span>
+                    </time>
                   </span>
                 </button>
                 <Button
@@ -497,10 +500,42 @@ const KanbanCard = React.memo<KanbanCardProps>(
         ) : (job.status === 'offering' || job.status === 'rejected') &&
           scheduled &&
           job.interviewDate ? (
-          <p className="text-xs text-muted-foreground">
-            {job.progressStage ? JOB_PROGRESS_STAGE_LABELS[job.progressStage] : 'Interview or test'}{' '}
-            · <time dateTime={job.interviewDate}>{formatAppliedDate(job.interviewDate)}</time>
-          </p>
+          <div className="flex min-w-0 items-center gap-2">
+            <div
+              aria-label={`Schedule history: ${
+                job.progressStage ? JOB_PROGRESS_STAGE_LABELS[job.progressStage] : eventLabel(job)
+              }, ${formatAppliedDate(job.interviewDate)}`}
+              className="flex min-h-11 min-w-0 flex-1 items-center gap-2"
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'flex min-w-10 shrink-0 flex-col items-center rounded-lg px-1.5 py-1 tabular-nums',
+                  past
+                    ? 'bg-muted text-muted-foreground'
+                    : 'bg-accent text-accent-foreground'
+                )}
+              >
+                <span className="text-[10px] uppercase">{formatUtcShortMonth(scheduled)}</span>
+                <strong className="text-base leading-5">{scheduled.getUTCDate()}</strong>
+              </span>
+              <span className="min-w-0 text-xs font-semibold">
+                <span className="block truncate">
+                  {job.progressStage
+                    ? JOB_PROGRESS_STAGE_LABELS[job.progressStage]
+                    : past
+                      ? 'Past schedule'
+                      : 'Scheduled'}
+                </span>
+                <time
+                  dateTime={job.interviewDate}
+                  className="block font-normal text-muted-foreground tabular-nums"
+                >
+                  {scheduled.getUTCFullYear()}
+                </time>
+              </span>
+            </div>
+          </div>
         ) : null}
         <footer className="mt-auto border-t border-border pt-2 text-xs text-muted-foreground tabular-nums">
           {job.appliedDate ? (

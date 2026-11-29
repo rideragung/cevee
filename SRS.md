@@ -710,6 +710,9 @@ export interface ResumeDocument {
   - **Lift-Off & Tilt:** Saat kartu ditarik, kartu melayang terangkat dengan animasi `job-card-lift` (`scale(1.03)`, rotasi dinamis `--drag-tilt` `-3.2deg` s/d `+3.2deg` mengikuti kecepatan horizontal kursor, border aksen primer halus, dan bayangan elevasi berlapis).
   - **Ghost Footprint di Slot Asal:** Kartu pada kolom asal diberi atribut `data-dragging="true"` yang meredupkan kartu menjadi placeholder bergaris putus-putus (`opacity: 0.36`, `scale(0.985)`, `border-dashed`) tanpa pergeseran layout.
   - **Drop Settle & Reduced Motion:** Saat kartu dilepas ke kolom tujuan, kartu baru memainkan keyframe `job-card-settle` (`--transition-duration-base` `var(--ease-out)`). Seluruh transformasi skala dan rotasi dibungkus `@media (prefers-reduced-motion: no-preference)`.
+- **Konsistensi Visual Tile Jadwal Interview (`In progress` vs `Offer` / `Rejected`):**
+  - Menyamakan anatomi blok jadwal interview pada kartu `Offer` dan `Rejected` yang memiliki `interviewDate` agar menggunakan komponen *calendar date tile* (`[Bulan / Tanggal]` + 2 baris teks tahap/status dan tahun `min-h-11`) yang identik dengan kartu `In progress`.
+  - Pada kartu `Offer` dan `Rejected`, tile jadwal bersifat *read-only* (`<div>` statis, tidak membuka form edit jadwal) dan kartu tanpa jadwal tidak menampilkan tombol `Set schedule`.
 
 ### 1.48.0 — Optimasi Performa Job Tracker & Kanban Board (Zero-Lag Drag & Drop, Memoization, & Heatmap Isolation)
 - **Isolasi Drag-and-Drop & Memoization Kartu Kanban (`src/components/jobs/JobTrackerView.tsx`):**
