@@ -41,6 +41,28 @@ const versionMigrationMessage =
 const jobsTableMigrationMessage =
   'The public.job_applications table is missing. Run supabase/migrations/20261127_add_job_applications.sql.';
 
+const jobsSchemaOutdatedMessage =
+  'The public.job_applications schema is outdated. Apply pending migrations in supabase/migrations (including 20261128_job_archive_origin.sql).';
+
+const getJobsErrorMessage = (error: { code?: string; message: string }): string => {
+  if (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    /column\s+.*\s+does not exist/i.test(error.message) ||
+    /could not find the\s+['"]?[\w]+['"]?\s+column/i.test(error.message)
+  ) {
+    return `${jobsSchemaOutdatedMessage} (${error.message})`;
+  }
+  if (
+    error.code === '42P01' ||
+    error.code === 'PGRST205' ||
+    (/job_applications/i.test(error.message) && !/column/i.test(error.message))
+  ) {
+    return jobsTableMigrationMessage;
+  }
+  return error.message;
+};
+
 /**
  * RLS-scoped Supabase store. The injected client must carry the end user's
  * access token (OAuth or local session); the store never uses a service role.
@@ -158,10 +180,7 @@ export class SupabaseResumeStore implements ResumeStore {
     const { data, error } = await query;
 
     if (error) {
-      if (/job_applications/i.test(error.message)) {
-        throw new Error(jobsTableMigrationMessage);
-      }
-      throw new Error(error.message);
+      throw new Error(getJobsErrorMessage(error));
     }
 
     return ((data ?? []) as JobRow[]).map(mapJobRowToDocument);
@@ -175,10 +194,7 @@ export class SupabaseResumeStore implements ResumeStore {
       .maybeSingle();
 
     if (error) {
-      if (/job_applications/i.test(error.message)) {
-        throw new Error(jobsTableMigrationMessage);
-      }
-      throw new Error(error.message);
+      throw new Error(getJobsErrorMessage(error));
     }
 
     return data ? mapJobRowToDocument(data as JobRow) : null;
@@ -192,10 +208,7 @@ export class SupabaseResumeStore implements ResumeStore {
       .single();
 
     if (error) {
-      if (/job_applications/i.test(error.message)) {
-        throw new Error(jobsTableMigrationMessage);
-      }
-      throw new Error(error.message);
+      throw new Error(getJobsErrorMessage(error));
     }
 
     return mapJobRowToDocument(data as JobRow);
@@ -214,10 +227,7 @@ export class SupabaseResumeStore implements ResumeStore {
       .maybeSingle();
 
     if (error) {
-      if (/job_applications/i.test(error.message)) {
-        return { ok: false, reason: 'error', message: jobsTableMigrationMessage };
-      }
-      return { ok: false, reason: 'error', message: error.message };
+      return { ok: false, reason: 'error', message: getJobsErrorMessage(error) };
     }
 
     if (!data) {
@@ -236,10 +246,7 @@ export class SupabaseResumeStore implements ResumeStore {
       .select('id');
 
     if (error) {
-      if (/job_applications/i.test(error.message)) {
-        throw new Error(jobsTableMigrationMessage);
-      }
-      throw new Error(error.message);
+      throw new Error(getJobsErrorMessage(error));
     }
 
     return Array.isArray(data) && data.length > 0;

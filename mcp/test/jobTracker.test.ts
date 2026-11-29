@@ -73,4 +73,31 @@ describe('job tracker recovery', () => {
     const updatedMatch = matchJobToResume('Looking for TypeScript and GraphQL', 'Frontend Engineer', baseResume);
     expect(updatedMatch?.matchedKeywords).toEqual(expect.arrayContaining(['typescript', 'graphql']));
   });
+  it('records non-conflict errors and supports reupload or discard for missing cloud rows', async () => {
+    const job = fixture();
+    let failMode: SaveJobResult = { ok: false, reason: 'schema_outdated', message: 'column archived_from missing' };
+    const q = new JobOutbox('a', storage(), async (_, version) => version === 0 && failMode.ok ? failMode : failMode, vi.fn(), vi.fn());
+    q.enqueue(job, 1);
+    await q.flush(job.id);
+    expect(q.errors.get(job.id)).toEqual({ reason: 'schema_outdated', message: 'column archived_from missing' });
+
+    failMode = { ok: false, reason: 'not_found', message: 'missing in cloud' };
+    q.retry();
+    await q.flush(job.id);
+    expect(q.errors.get(job.id)?.reason).toBe('not_found');
+
+    failMode = { ok: true, version: 1 };
+    q.reupload(job.id);
+    await q.flush(job.id);
+    expect(q.count).toBe(0);
+    expect(q.errors.size).toBe(0);
+
+    failMode = { ok: false, reason: 'error', message: 'boom' };
+    q.enqueue(job, 1);
+    await q.flush(job.id);
+    expect(q.errors.get(job.id)?.reason).toBe('error');
+    q.discard(job.id);
+    expect(q.count).toBe(0);
+    expect(q.errors.size).toBe(0);
+  });
 });

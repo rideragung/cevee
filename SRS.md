@@ -29,7 +29,7 @@ Pada tracker dengan lamaran aktif, ringkasan tahap dan aktivitas harian tampil d
 
 **Perilaku Job Tracker saat ini:** Board dan List memakai tahap Applied, In progress, Offer, dan Rejected dengan ID penyimpanan lama. Langkah seleksi bersifat opsional. Arsip menyimpan tahap asal dan langkah; pengguna memilih tujuan untuk arsip lama. Pencarian dan filter tetap berlaku setelah melihat insights atau membuka kartu yang baru dipindah. Form tambah cukup dengan perusahaan dan posisi; tahap mengikuti kolom asal. Duplikasi membuat salinan CV tersendiri, sedangkan tautan lamaran baru berubah setelah disimpan. Kedua aksi simpan memvalidasi perusahaan dan posisi.
 
-Untuk akun cloud, perubahan lamaran yang belum dikonfirmasi disimpan per akun di perangkat, dipulihkan saat pemuatan ulang, dan dicoba kembali saat koneksi pulih atau melalui `Retry sync`. Konflik versi memerlukan pilihan pengguna. Mode tamu menggunakan penyimpanan lokal. Migrasi `20261128_job_archive_origin.sql` diperlukan sebelum pembaruan klien dan MCP.
+Untuk akun cloud, perubahan lamaran yang belum dikonfirmasi disimpan per akun di perangkat, dipulihkan saat pemuatan ulang, dan dicoba kembali saat koneksi pulih atau melalui `Retry sync`. Kegagalan sinkronisasi non-konflik (sesi berakhir, skema database belum diperbarui, kegagalan jaringan/pemuatan awal, atau entri yang sudah dihapus di cloud dengan opsi `Upload as new` dan `Discard`) ditampilkan secara eksplisit alih-alih disamarkan sebagai status pending. Konflik versi memerlukan pilihan pengguna. Mode tamu menggunakan penyimpanan lokal. Migrasi `20261128_job_archive_origin.sql` diperlukan sebelum pembaruan klien dan MCP.
 
 Cevee memungkinkan pengguna:
 1. Membuat, mengelola, menduplikasi, dan menghapus banyak CV dalam satu akun.

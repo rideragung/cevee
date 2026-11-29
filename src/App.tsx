@@ -65,7 +65,7 @@ import {
 import { DEFAULT_LAYOUT_ID, normalizeLayoutId } from './layouts/registry';
 import { Dialog, DialogContent } from './components/ui/dialog';
 import { User } from '@supabase/supabase-js';
-import { IconLoader2 as Loader2 } from '@tabler/icons-react';
+import { IconAlertTriangle as AlertTriangle, IconLoader2 as Loader2 } from '@tabler/icons-react';
 
 const LOCAL_STORAGE_KEY = 'cevee_resumes_v3';
 const ACTIVE_RESUME_KEY = 'cevee_active_resume_id_v3';
@@ -236,6 +236,7 @@ export function App() {
     return () => { outbox.active = false; window.removeEventListener('online', retry); };
   }, [outbox]);
   const [deleteJobError, setDeleteJobError] = useState('');
+  const [jobsLoadError, setJobsLoadError] = useState(false);
 
   const handleDashboardTabChange = (tab: DashboardWorkspaceTab) => {
     if (tab === dashboardTab) return;
@@ -396,6 +397,8 @@ export function App() {
     setIsGuest(false);
     setResumes([]);
     setJobs([]);
+    setJobsLoadError(false);
+    setDeleteJobError('');
     setActiveResumeId('');
     setCurrentView('dashboard');
     setDashboardTab('resumes');
@@ -442,15 +445,20 @@ export function App() {
 
         // Sync & merge any Guest Job Applications
         const localJobs = jobsRef.current;
-        const cloudJobs = dbJobs || [];
-        if ((isGuest || localStorage.getItem('cevee.jobs.guest-import') === 'guest') && localJobs.length > 0) {
-          const cloudJobIds = new Set(cloudJobs.map((j) => j.id));
-          const newJobsToUpload = localJobs.filter((j) => !cloudJobIds.has(j.id));
-          newJobsToUpload.forEach(job => outbox?.enqueue(job));
+        if (dbJobs === null) {
+          setJobsLoadError(true);
+          setJobs(outbox?.merge(localJobs) ?? localJobs);
+        } else {
+          setJobsLoadError(false);
+          if ((isGuest || localStorage.getItem('cevee.jobs.guest-import') === 'guest') && localJobs.length > 0) {
+            const cloudJobIds = new Set(dbJobs.map((j) => j.id));
+            const newJobsToUpload = localJobs.filter((j) => !cloudJobIds.has(j.id));
+            newJobsToUpload.forEach(job => outbox?.enqueue(job));
+          }
+          setJobs(outbox?.merge(dbJobs) ?? dbJobs);
+          localStorage.removeItem('cevee.jobs.guest-import');
+          localStorage.removeItem(JOBS_STORAGE_KEY);
         }
-        setJobs(outbox?.merge(cloudJobs) ?? cloudJobs);
-        localStorage.removeItem('cevee.jobs.guest-import');
-        localStorage.removeItem(JOBS_STORAGE_KEY);
         outbox?.retry();
 
         let localResumes: ResumeDocument[] = resumesRef.current;
@@ -1058,6 +1066,17 @@ export function App() {
     }
   };
 
+  const handleRetryLoadJobs = useCallback(async () => {
+    const dbJobs = await fetchUserJobs();
+    if (dbJobs === null) {
+      setJobsLoadError(true);
+      return;
+    }
+    setJobsLoadError(false);
+    setJobs(outbox?.merge(dbJobs) ?? dbJobs);
+    outbox?.retry();
+  }, [outbox]);
+
   // Job Tracker CRUD & Resume Tailoring Handlers
   const handleSaveJob = useCallback((input: JobApplicationInput, existingId?: string) => {
     const now = new Date().toISOString();
@@ -1451,18 +1470,177 @@ export function App() {
             activeTab={dashboardTab}
             onTabChange={handleDashboardTabChange}
             onSaveJob={handleSaveJob}
-            jobSyncNotice={<>
-              {deleteJobError && <p role="alert" className="mb-3 text-sm text-destructive">{deleteJobError} <button onClick={() => setDeleteJobError('')}>Dismiss</button></p>}
-              {!!outbox?.count && <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 text-sm">
-                <span role="status">{outbox.saving ? 'Syncing applications…' : outbox.durable ? 'Saved on this device. Cloud sync pending.' : 'Changes are only in this tab. Retry before closing it.'}</span>
-                {!outbox.saving && !outbox.conflicts.size && <Button variant="secondary" size="sm" onClick={() => outbox.retry()}>Retry sync</Button>}
-                {Array.from(outbox.conflicts, ([id, latest]) => <div key={id} className="flex w-full flex-wrap items-center gap-2">
-                  <span>{latest.role} at {latest.company} changed elsewhere.</span>
-                  <Button variant="secondary" size="sm" onClick={() => outbox.resolve(id, false)}>Use cloud version</Button>
-                  <Button variant="secondary" size="sm" onClick={() => outbox.resolve(id, true)}>Keep my changes</Button>
-                </div>)}
-              </div>}
-            </>}
+            jobSyncNotice={(() => {
+              const outboxErrors = outbox ? Array.from(outbox.errors.entries()) : [];
+              const hasSchemaError = outboxErrors.some(
+                ([, err]) => err.reason === 'schema_outdated' || err.reason === 'missing_table'
+              );
+              const hasAuthError = outboxErrors.some(([, err]) => err.reason === 'unauthenticated');
+              const notFoundErrors = outboxErrors.filter(([, err]) => err.reason === 'not_found');
+              const hasOtherError = outboxErrors.some(
+                ([, err]) =>
+                  err.reason !== 'schema_outdated' &&
+                  err.reason !== 'missing_table' &&
+                  err.reason !== 'unauthenticated' &&
+                  err.reason !== 'not_found'
+              );
+              const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+              const isErrorState = Boolean(
+                outbox && !outbox.saving && !outbox.conflicts.size && outboxErrors.length > 0
+              );
+
+              return (
+                <>
+                  {deleteJobError && (
+                    <p role="alert" className="mb-3 text-sm text-destructive">
+                      {deleteJobError}{' '}
+                      <button
+                        type="button"
+                        className="underline underline-offset-2"
+                        onClick={() => setDeleteJobError('')}
+                      >
+                        Dismiss
+                      </button>
+                    </p>
+                  )}
+                  {jobsLoadError && (
+                    <div
+                      role="alert"
+                      className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+                    >
+                      <AlertTriangle className="size-4 shrink-0" />
+                      <span>Could not load your applications from the cloud.</span>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="after:absolute after:-inset-y-1 after:content-['']"
+                        onClick={() => void handleRetryLoadJobs()}
+                      >
+                        Retry
+                      </Button>
+                    </div>
+                  )}
+                  {!!outbox?.count && (
+                    <div
+                      className={
+                        isErrorState
+                          ? 'mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900'
+                          : 'mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 text-sm'
+                      }
+                    >
+                      {isErrorState && <AlertTriangle className="size-4 shrink-0" />}
+                      {outbox.saving ? (
+                        <span role="status">Syncing applications…</span>
+                      ) : outbox.conflicts.size > 0 ? null : hasSchemaError ? (
+                        <span role="alert">
+                          Saved on this device. Cloud sync needs a database update.
+                        </span>
+                      ) : hasAuthError ? (
+                        <span role="alert">
+                          Saved on this device. Sign in again to sync applications.
+                        </span>
+                      ) : notFoundErrors.length > 0 && !hasOtherError ? (
+                        <span role="alert">
+                          Saved on this device. This application is no longer in the cloud.
+                        </span>
+                      ) : hasOtherError ? (
+                        <span role="alert">
+                          {isOffline
+                            ? 'You are offline. Changes are saved on this device.'
+                            : 'Cloud sync failed. Changes are saved on this device.'}
+                        </span>
+                      ) : outbox.durable ? (
+                        <span role="status">Saved on this device. Cloud sync pending.</span>
+                      ) : (
+                        <span role="status">
+                          Changes are only in this tab. Retry before closing it.
+                        </span>
+                      )}
+
+                      {!outbox.saving && !outbox.conflicts.size && hasAuthError && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="after:absolute after:-inset-y-1 after:content-['']"
+                          onClick={() => setIsAuthModalOpen(true)}
+                        >
+                          Sign in
+                        </Button>
+                      )}
+                      {!outbox.saving &&
+                        !outbox.conflicts.size &&
+                        !(notFoundErrors.length > 0 && !hasOtherError) && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="after:absolute after:-inset-y-1 after:content-['']"
+                            onClick={() => outbox.retry()}
+                          >
+                            Retry sync
+                          </Button>
+                        )}
+
+                      {!outbox.saving &&
+                        notFoundErrors.map(([id]) => {
+                          const pending = outbox.pendingJob(id);
+                          return (
+                            <div key={id} className="flex w-full flex-wrap items-center gap-2">
+                              {pending && (
+                                <span>
+                                  {pending.role} at {pending.company}
+                                </span>
+                              )}
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                className="after:absolute after:-inset-y-1 after:content-['']"
+                                onClick={() => outbox.reupload(id)}
+                              >
+                                Upload as new
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="after:absolute after:-inset-y-1 after:content-['']"
+                                onClick={() => {
+                                  outbox.discard(id);
+                                  setJobs((prev) => prev.filter((j) => j.id !== id));
+                                }}
+                              >
+                                Discard
+                              </Button>
+                            </div>
+                          );
+                        })}
+
+                      {Array.from(outbox.conflicts, ([id, latest]) => (
+                        <div key={id} className="flex w-full flex-wrap items-center gap-2">
+                          <span>
+                            {latest.role} at {latest.company} changed elsewhere.
+                          </span>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="after:absolute after:-inset-y-1 after:content-['']"
+                            onClick={() => outbox.resolve(id, false)}
+                          >
+                            Use cloud version
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="after:absolute after:-inset-y-1 after:content-['']"
+                            onClick={() => outbox.resolve(id, true)}
+                          >
+                            Keep my changes
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             onUpdateJobStatus={handleUpdateJobStatus}
             onDeleteJob={handleDeleteJob}
             onTailorResumeForJob={handleTailorResumeForJob}

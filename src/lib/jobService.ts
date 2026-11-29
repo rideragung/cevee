@@ -10,14 +10,35 @@ export type SaveJobResult =
   | { ok: true; version: number }
   | { ok: false; reason: 'conflict'; latest?: JobApplication }
   | { ok: false; reason: 'missing_table'; message: string }
+  | { ok: false; reason: 'schema_outdated'; message: string }
+  | { ok: false; reason: 'not_found'; message: string }
   | { ok: false; reason: 'error'; message: string }
   | { ok: false; reason: 'unauthenticated' };
 
 const isMissingTableError = (message?: string, code?: string): boolean => {
   if (code === '42P01' || code === 'PGRST205') return true;
   if (!message) return false;
-  return /job_applications/i.test(message) && /(does not exist|schema cache|not find)/i.test(message);
+  return (
+    /(?:relation|table)\s+["']?(?:public\.)?job_applications["']?\s+(?:does not exist|not found)/i.test(
+      message
+    ) ||
+    (/job_applications/i.test(message) &&
+      /schema cache/i.test(message) &&
+      !/column/i.test(message))
+  );
 };
+
+const isSchemaMismatchError = (message?: string, code?: string): boolean => {
+  if (code === '42703' || code === 'PGRST204') return true;
+  if (!message) return false;
+  return (
+    /column\s+.*\s+does not exist/i.test(message) ||
+    /could not find the\s+['"]?[\w]+['"]?\s+column/i.test(message)
+  );
+};
+
+const isMissingArchivedFromError = (message?: string, code?: string): boolean =>
+  isSchemaMismatchError(message, code) && /archived_from/i.test(message ?? '');
 
 export const fetchUserJobs = async (): Promise<JobApplication[] | null> => {
   const supabase = getSupabase();
@@ -81,11 +102,21 @@ const insertJob = async (job: JobApplication, userId: string): Promise<SaveJobRe
   if (!supabase) return { ok: false, reason: 'unauthenticated' };
 
   const payload = buildJobRowPayload(job, 1, userId);
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('job_applications')
     .insert(payload)
     .select('version')
     .single();
+
+  if (error && job.status !== 'archived' && isMissingArchivedFromError(error.message, error.code)) {
+    const legacyPayload = { ...payload };
+    delete legacyPayload.archived_from;
+    ({ data, error } = await supabase
+      .from('job_applications')
+      .insert(legacyPayload)
+      .select('version')
+      .single());
+  }
 
   if (error) {
     if (error.code === '23505') {
@@ -94,6 +125,10 @@ const insertJob = async (job: JobApplication, userId: string): Promise<SaveJobRe
     }
     if (isMissingTableError(error.message, error.code)) {
       return { ok: false, reason: 'missing_table', message: error.message };
+    }
+    if (isSchemaMismatchError(error.message, error.code)) {
+      console.error('Job applications schema is outdated:', error);
+      return { ok: false, reason: 'schema_outdated', message: error.message };
     }
     console.error('Error inserting job application to Supabase:', error);
     return { ok: false, reason: 'error', message: error.message };
@@ -113,7 +148,7 @@ const updateJob = async (
   if (!supabase) return { ok: false, reason: 'unauthenticated' };
 
   const payload = buildJobRowPayload(job, expectedVersion + 1);
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('job_applications')
     .update(payload)
     .eq('id', job.id)
@@ -121,9 +156,25 @@ const updateJob = async (
     .select('version')
     .maybeSingle();
 
+  if (error && job.status !== 'archived' && isMissingArchivedFromError(error.message, error.code)) {
+    const legacyPayload = { ...payload };
+    delete legacyPayload.archived_from;
+    ({ data, error } = await supabase
+      .from('job_applications')
+      .update(legacyPayload)
+      .eq('id', job.id)
+      .eq('version', expectedVersion)
+      .select('version')
+      .maybeSingle());
+  }
+
   if (error) {
     if (isMissingTableError(error.message, error.code)) {
       return { ok: false, reason: 'missing_table', message: error.message };
+    }
+    if (isSchemaMismatchError(error.message, error.code)) {
+      console.error('Job applications schema is outdated:', error);
+      return { ok: false, reason: 'schema_outdated', message: error.message };
     }
     console.error('Error updating job application in Supabase:', error);
     return { ok: false, reason: 'error', message: error.message };
@@ -132,7 +183,11 @@ const updateJob = async (
   if (!data) {
     const latest = await fetchUserJob(job.id);
     if (!latest) {
-      return { ok: false, reason: 'error', message: 'The application could not be found in the cloud.' };
+      return {
+        ok: false,
+        reason: 'not_found',
+        message: 'The application could not be found in the cloud.',
+      };
     }
     return { ok: false, reason: 'conflict', latest };
   }
