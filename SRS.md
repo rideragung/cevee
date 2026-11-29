@@ -1,7 +1,7 @@
 # Software Requirements Specification (SRS)
 # Project: Cevee (Personal CV Generator)
 
-**Dokumen Versi:** 1.48.0  
+**Dokumen Versi:** 1.48.1  
 **Status:** Approved  
 **Model Operasional:** 100% Free-Tier (Zero Cost)  
 **Target Platform:** Web (Responsive: Desktop, Tablet & Mobile)  
@@ -702,6 +702,14 @@ export interface ResumeDocument {
 ---
 
 ## 7. RIWAYAT VERSI (CHANGELOG)
+
+### 1.48.1 — Animasi Kartu Melayang (Floating Drag Card) pada Kanban Board (`src/components/jobs/JobTrackerView.tsx`, `src/index.css`)
+- **Custom Floating Proxy Layer Berbasis GPU (`translate3d`):**
+  - Menyembunyikan *ghost bitmap* semi-transparan bawaan browser menggunakan singleton `<canvas width="1" height="1">` pada `dataTransfer.setDragImage`, lalu merender klon kartu ukuran penuh (`.job-drag-proxy` / `.job-card-floating`) yang mengikuti koordinat kursor secara langsung lewat `requestAnimationFrame` + `translate3d` tanpa memicu re-render React selama kursor bergerak.
+- **Animasi Lift-Off, Velocity Tilt, Ghost Footprint, & Drop Settle (Rujukan Mobbin: Jira, Linear, Plane):**
+  - **Lift-Off & Tilt:** Saat kartu ditarik, kartu melayang terangkat dengan animasi `job-card-lift` (`scale(1.03)`, rotasi dinamis `--drag-tilt` `-3.2deg` s/d `+3.2deg` mengikuti kecepatan horizontal kursor, border aksen primer halus, dan bayangan elevasi berlapis).
+  - **Ghost Footprint di Slot Asal:** Kartu pada kolom asal diberi atribut `data-dragging="true"` yang meredupkan kartu menjadi placeholder bergaris putus-putus (`opacity: 0.36`, `scale(0.985)`, `border-dashed`) tanpa pergeseran layout.
+  - **Drop Settle & Reduced Motion:** Saat kartu dilepas ke kolom tujuan, kartu baru memainkan keyframe `job-card-settle` (`--transition-duration-base` `var(--ease-out)`). Seluruh transformasi skala dan rotasi dibungkus `@media (prefers-reduced-motion: no-preference)`.
 
 ### 1.48.0 — Optimasi Performa Job Tracker & Kanban Board (Zero-Lag Drag & Drop, Memoization, & Heatmap Isolation)
 - **Isolasi Drag-and-Drop & Memoization Kartu Kanban (`src/components/jobs/JobTrackerView.tsx`):**

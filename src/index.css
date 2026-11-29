@@ -19,6 +19,78 @@
   .job-lane {
     background: var(--lane-surface);
     scroll-snap-align: start;
+    transition:
+      box-shadow var(--transition-duration-fast, 150ms) var(--ease-out),
+      background-color var(--transition-duration-fast, 150ms) var(--ease-out);
+  }
+  .job-card {
+    cursor: grab;
+    transition:
+      border-color var(--transition-duration-fast, 150ms) var(--ease-out),
+      box-shadow var(--transition-duration-fast, 150ms) var(--ease-out),
+      opacity var(--transition-duration-fast, 150ms) var(--ease-out),
+      transform var(--transition-duration-base, 200ms) var(--ease-out);
+  }
+  .job-card:active {
+    cursor: grabbing;
+  }
+  .job-card[data-dragging='true'] {
+    opacity: 0.36;
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+    background: color-mix(in srgb, var(--card) 75%, transparent);
+    box-shadow: none !important;
+  }
+  .job-drag-proxy {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 60;
+    pointer-events: none;
+    will-change: transform;
+  }
+  .job-card-floating {
+    cursor: grabbing;
+    border-color: color-mix(in srgb, var(--primary) 35%, var(--border)) !important;
+    background: var(--card) !important;
+    box-shadow:
+      0 20px 38px -10px rgba(15, 23, 42, 0.20),
+      0 8px 16px -4px rgba(15, 23, 42, 0.08),
+      0 0 0 1px color-mix(in srgb, var(--primary) 22%, transparent) !important;
+    transform-origin: center center;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .job-card[data-dragging='true'] {
+      transform: scale(0.985);
+    }
+    @keyframes job-card-lift {
+      from {
+        transform: scale(1) rotate(0deg);
+      }
+      to {
+        transform: scale(1.03) rotate(var(--drag-tilt, 1.8deg));
+      }
+    }
+    .job-card-floating {
+      transform: scale(1.03) rotate(var(--drag-tilt, 1.8deg));
+      transition: transform var(--transition-duration-fast, 150ms) var(--ease-out);
+      animation: job-card-lift var(--transition-duration-fast, 150ms) var(--ease-out);
+    }
+    @keyframes job-card-settle {
+      0% {
+        transform: scale(1.022) translateY(-3px) rotate(1deg);
+        box-shadow:
+          0 14px 28px -8px rgba(15, 23, 42, 0.14),
+          0 4px 10px -2px rgba(15, 23, 42, 0.06);
+        border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+      }
+      100% {
+        transform: scale(1) translateY(0) rotate(0deg);
+      }
+    }
+    .job-card[data-just-moved='true'] {
+      animation: job-card-settle var(--transition-duration-base, 200ms) var(--ease-out);
+    }
   }
   .job-lane[data-stage='applied'] { --lane-surface: #F3EFF9; --stage-fill: #7045BF; }
   .job-lane[data-stage='on_progress'] { --lane-surface: #EEF2FF; --stage-fill: #2459CA; }

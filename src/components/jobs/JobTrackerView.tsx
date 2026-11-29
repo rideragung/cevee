@@ -104,6 +104,17 @@ const JOB_VIEW_MODES: readonly JobViewMode[] = ['board', 'list'];
 const JOB_SORT_KEYS: readonly JobSortKey[] = ['updated', 'applied', 'company'];
 const EMPTY_JOBS: JobApplication[] = [];
 
+let emptyDragCanvas: HTMLCanvasElement | null = null;
+const getEmptyDragCanvas = (): HTMLCanvasElement | null => {
+  if (typeof document === 'undefined') return null;
+  if (!emptyDragCanvas) {
+    emptyDragCanvas = document.createElement('canvas');
+    emptyDragCanvas.width = 1;
+    emptyDragCanvas.height = 1;
+  }
+  return emptyDragCanvas;
+};
+
 const APPLIED_STATUS_CHOICES = JOB_STATUS_CHOICES.filter((c) => c.status === 'applied');
 const ON_PROGRESS_STATUS_CHOICES = JOB_STATUS_CHOICES.filter((c) => c.status === 'on_progress');
 const OUTCOME_STATUS_CHOICES = JOB_STATUS_CHOICES.filter(
@@ -345,7 +356,7 @@ interface KanbanCardProps {
   job: JobApplication;
   todayUtcMs: number;
   hasResumes: boolean;
-  onDragStartCard: (jobId: string) => void;
+  onDragStartCard: (e: React.DragEvent<HTMLDivElement>, jobId: string) => void;
   onDragEndCard: () => void;
   onMoveJob: (job: JobApplication, status: ActiveJobStatus, step?: JobProgressStage) => void;
   onOpenEdit: (job: JobApplication, field?: 'resume' | 'schedule') => void;
@@ -382,9 +393,10 @@ const KanbanCard = React.memo<KanbanCardProps>(
     return (
       <Card
         draggable
-        onDragStart={() => onDragStartCard(job.id)}
+        data-job-card-id={job.id}
+        onDragStart={(e) => onDragStartCard(e, job.id)}
         onDragEnd={onDragEndCard}
-        className="group relative flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 transition-[border-color,box-shadow] duration-150 ease-out [@media(hover:hover)]:hover:border-foreground/20 [@media(hover:hover)]:hover:shadow-sm"
+        className="job-card group relative flex min-w-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 [@media(hover:hover)]:hover:border-foreground/20 [@media(hover:hover)]:hover:shadow-sm"
       >
         <header className="flex items-center justify-between gap-2 border-b border-border">
           <StageDropdown job={job} board={true} onMoveJob={onMoveJob} />
@@ -515,7 +527,7 @@ interface KanbanColumnProps {
   onColumnDragOver: (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => void;
   onColumnDragLeave: (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => void;
   onColumnDrop: (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => void;
-  onDragStartCard: (jobId: string) => void;
+  onDragStartCard: (e: React.DragEvent<HTMLDivElement>, jobId: string) => void;
   onDragEndCard: () => void;
   onMoveJob: (job: JobApplication, status: ActiveJobStatus, step?: JobProgressStage) => void;
   onOpenEdit: (job: JobApplication, field?: 'resume' | 'schedule') => void;
@@ -674,6 +686,8 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
   const [deletingJob, setDeletingJob] = useState<JobApplication | null>(null);
   const draggedJobIdRef = useRef<string | null>(null);
   const dragOverStatusRef = useRef<ActiveJobStatus | null>(null);
+  const draggedCardElRef = useRef<HTMLElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const [isDraggingWithFilter, setIsDraggingWithFilter] = useState(false);
   const [dragOverStatus, setDragOverStatus] = useState<ActiveJobStatus | null>(null);
   const [lastArchived, setLastArchived] = useState<{
@@ -913,24 +927,134 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
     setLastArchived(null);
   }, [lastArchived, onUpdateJobStatus]);
 
-  const handleDragStartCard = useCallback((jobId: string) => {
-    draggedJobIdRef.current = jobId;
-    if (statusFilterRef.current !== 'all') {
-      requestAnimationFrame(() => setIsDraggingWithFilter(true));
+  const cleanupDragVisuals = useCallback(() => {
+    if (dragCleanupRef.current) {
+      dragCleanupRef.current();
+      dragCleanupRef.current = null;
+    }
+    if (draggedCardElRef.current) {
+      delete draggedCardElRef.current.dataset.dragging;
+      draggedCardElRef.current = null;
     }
   }, []);
 
+  useEffect(() => {
+    return () => {
+      cleanupDragVisuals();
+    };
+  }, [cleanupDragVisuals]);
+
+  const handleDragStartCard = useCallback(
+    (e: React.DragEvent<HTMLDivElement>, jobId: string) => {
+      cleanupDragVisuals();
+      draggedJobIdRef.current = jobId;
+      const cardEl = e.currentTarget;
+      draggedCardElRef.current = cardEl;
+      cardEl.dataset.dragging = 'true';
+
+      if (e.dataTransfer) {
+        try {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', jobId);
+          const blankCanvas = getEmptyDragCanvas();
+          if (blankCanvas && typeof e.dataTransfer.setDragImage === 'function') {
+            e.dataTransfer.setDragImage(blankCanvas, 0, 0);
+          }
+        } catch {
+          // Synthetic drag events in tests may not implement full DataTransfer.
+        }
+      }
+
+      if (typeof document !== 'undefined') {
+        const rect = cardEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const grabOffsetX =
+            e.clientX > 0 ? Math.min(Math.max(e.clientX - rect.left, 16), rect.width - 16) : rect.width / 2;
+          const grabOffsetY =
+            e.clientY > 0 ? Math.min(Math.max(e.clientY - rect.top, 16), rect.height - 16) : 24;
+
+          const proxyEl = document.createElement('div');
+          proxyEl.className = 'job-drag-proxy no-print';
+          proxyEl.setAttribute('aria-hidden', 'true');
+          proxyEl.style.transform = `translate3d(${Math.round(rect.left)}px, ${Math.round(rect.top)}px, 0)`;
+
+          const clone = cardEl.cloneNode(true) as HTMLElement;
+          clone.removeAttribute('id');
+          clone.removeAttribute('draggable');
+          clone.removeAttribute('data-dragging');
+          clone.removeAttribute('data-job-card-id');
+          clone.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
+          clone.classList.add('job-card-floating');
+          clone.style.width = `${rect.width}px`;
+          clone.style.height = `${rect.height}px`;
+          clone.style.setProperty('--drag-tilt', '1.8deg');
+
+          proxyEl.appendChild(clone);
+          document.body.appendChild(proxyEl);
+
+          let lastX = e.clientX || rect.left + grabOffsetX;
+          let targetX = rect.left;
+          let targetY = rect.top;
+          let currentTilt = 1.8;
+          let rafId: number | null = null;
+
+          const flushPosition = () => {
+            rafId = null;
+            proxyEl.style.transform = `translate3d(${Math.round(targetX)}px, ${Math.round(targetY)}px, 0)`;
+            clone.style.setProperty('--drag-tilt', `${currentTilt.toFixed(2)}deg`);
+          };
+
+          const handleWindowDragOver = (ev: DragEvent) => {
+            if (ev.clientX === 0 && ev.clientY === 0) return;
+            const dx = ev.clientX - lastX;
+            lastX = ev.clientX;
+            targetX = ev.clientX - grabOffsetX;
+            targetY = ev.clientY - grabOffsetY;
+            const velocityTilt = Math.max(-3.2, Math.min(3.2, 1.4 + dx * 0.14));
+            currentTilt = currentTilt * 0.65 + velocityTilt * 0.35;
+            if (rafId === null) {
+              rafId = window.requestAnimationFrame(flushPosition);
+            }
+          };
+
+          window.addEventListener('dragover', handleWindowDragOver, {
+            capture: true,
+            passive: true,
+          });
+
+          dragCleanupRef.current = () => {
+            window.removeEventListener('dragover', handleWindowDragOver, { capture: true });
+            if (rafId !== null) {
+              window.cancelAnimationFrame(rafId);
+              rafId = null;
+            }
+            proxyEl.remove();
+          };
+        }
+      }
+
+      if (statusFilterRef.current !== 'all') {
+        requestAnimationFrame(() => setIsDraggingWithFilter(true));
+      }
+    },
+    [cleanupDragVisuals]
+  );
+
   const handleDragEndCard = useCallback(() => {
+    cleanupDragVisuals();
     draggedJobIdRef.current = null;
     dragOverStatusRef.current = null;
     setDragOverStatus(null);
     setIsDraggingWithFilter(false);
-  }, []);
+  }, [cleanupDragVisuals]);
 
   const handleColumnDragOver = useCallback(
     (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => {
       if (!draggedJobIdRef.current) return;
       e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'move';
+      }
       if (dragOverStatusRef.current !== colStatus) {
         dragOverStatusRef.current = colStatus;
         setDragOverStatus(colStatus);
@@ -966,6 +1090,7 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
   const handleColumnDrop = useCallback(
     (e: React.DragEvent<HTMLDivElement>, colStatus: ActiveJobStatus) => {
       e.preventDefault();
+      cleanupDragVisuals();
       dragOverStatusRef.current = null;
       setDragOverStatus(null);
       setIsDraggingWithFilter(false);
@@ -975,17 +1100,26 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
         const job = jobsRef.current.find((j) => j.id === draggedId);
         if (job && job.status !== colStatus) {
           moveJob(job, colStatus);
-          if (colStatus === 'on_progress' && !job.progressStage) {
-            requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const landedCard = document.querySelector<HTMLElement>(
+              `[data-job-card-id="${job.id}"]`
+            );
+            if (landedCard) {
+              landedCard.dataset.justMoved = 'true';
+              window.setTimeout(() => {
+                delete landedCard.dataset.justMoved;
+              }, 240);
+            }
+            if (colStatus === 'on_progress' && !job.progressStage) {
               document
                 .getElementById(`move-${job.id}`)
-                ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-            );
-          }
+                ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+            }
+          });
         }
       }
     },
-    [moveJob]
+    [cleanupDragVisuals, moveJob]
   );
 
   const handleCloseFilter = useCallback(() => setIsFilterOpen(false), []);
