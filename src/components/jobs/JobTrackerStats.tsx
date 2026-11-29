@@ -447,6 +447,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
   const handleSelectDay = useCallback(
     (day: HeatmapDay) => {
       if (selectedDate === day.iso) {
+        setHoveredIso(null);
         onDateFilterChange(null);
         return;
       }
@@ -612,12 +613,11 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
       {/* Right Card: Full-Year Jan to Dec Daily Applications Heatmap */}
       <Card className="rounded-2xl border border-border bg-card p-4 shadow-2xs flex flex-col justify-between min-w-0">
         <div className="mb-3 flex min-h-8 flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-baseline gap-x-2">
-              <h2 className="text-xs font-semibold text-foreground">Application history</h2>
-              <span className="text-xs text-muted-foreground tabular-nums">{yearCountLabel}</span>
-            </div>
-            <p className="text-xs text-muted-foreground">Includes archived applications.</p>
+          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <h2 className="text-xs font-semibold text-foreground">Application history</h2>
+            <span className="truncate text-[11px] text-muted-foreground tabular-nums">
+              {yearCountLabel}
+            </span>
           </div>
 
           <DatePicker
@@ -662,11 +662,13 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
             className="flex items-center gap-2 min-w-0 tabular-nums"
           >
             {detailDay ? (
-              <span>
+              <span className="truncate">
                 <span className="font-semibold text-foreground">{detailDay.label}</span>
                 {`: ${formatDayCount(detailDay)}`}
               </span>
-            ) : null}
+            ) : (
+              <span className="truncate">Includes archived applications</span>
+            )}
           </div>
 
           <div className="flex items-center gap-1 shrink-0" aria-hidden="true">
