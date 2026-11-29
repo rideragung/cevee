@@ -1428,6 +1428,7 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
           onDateFilterChange={handleDateFilterChange}
           selectedYearFilter={yearFilter}
           onYearFilterChange={handleYearFilterChange}
+          onOpenArchived={() => switchArchivedView(true)}
         />
       )}
 

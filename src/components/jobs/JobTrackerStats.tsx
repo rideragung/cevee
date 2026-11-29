@@ -26,6 +26,7 @@ interface JobTrackerStatsProps {
   onDateFilterChange: (nextDate: string | null) => void;
   selectedYearFilter: number | null;
   onYearFilterChange: (nextYear: number | null) => void;
+  onOpenArchived?: () => void;
 }
 
 interface HeatmapDay {
@@ -200,7 +201,15 @@ const HeatmapGrid = React.memo<HeatmapGridProps>(
                       title={`${day.label}: ${countText}`}
                       onMouseEnter={() => onHoverDay(day.iso)}
                       onFocus={() => onFocusDay(day)}
-                      onBlur={() => onHoverDay(null)}
+                      onBlur={(e) => {
+                        if (
+                          !e.currentTarget
+                            .closest('[data-heatmap-card]')
+                            ?.contains(e.relatedTarget as Node | null)
+                        ) {
+                          onHoverDay(null);
+                        }
+                      }}
                       onKeyDown={(e) => onKeyDownCell(e, day.iso)}
                       onClick={() => onSelectDay(day)}
                       className={cn(
@@ -232,6 +241,7 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
   onDateFilterChange,
   selectedYearFilter,
   onYearFilterChange,
+  onOpenArchived,
 }) => {
   const todayDate = useMemo(() => {
     const d = new Date();
@@ -611,7 +621,10 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
       </Card>}
 
       {/* Right Card: Full-Year Jan to Dec Daily Applications Heatmap */}
-      <Card className="rounded-2xl border border-border bg-card p-4 shadow-2xs flex flex-col justify-between min-w-0">
+      <Card
+        data-heatmap-card
+        className="rounded-2xl border border-border bg-card p-4 shadow-2xs flex flex-col justify-between min-w-0"
+      >
         <div className="mb-3 flex min-h-8 flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <h2 className="text-xs font-semibold text-foreground">Application history</h2>
@@ -664,7 +677,32 @@ export const JobTrackerStats: React.FC<JobTrackerStatsProps> = React.memo(({
             {detailDay ? (
               <span className="truncate">
                 <span className="font-semibold text-foreground">{detailDay.label}</span>
-                {`: ${formatDayCount(detailDay)}`}
+                {`: ${detailDay.count} ${detailDay.count === 1 ? 'application' : 'applications'}`}
+                {detailDay.archivedCount > 0 && (
+                  <>
+                    {' · '}
+                    {onOpenArchived ? (
+                      <button
+                        type="button"
+                        onClick={onOpenArchived}
+                        onBlur={(e) => {
+                          if (
+                            !e.currentTarget
+                              .closest('[data-heatmap-card]')
+                              ?.contains(e.relatedTarget as Node | null)
+                          ) {
+                            setHoveredIso(null);
+                          }
+                        }}
+                        className="relative font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded after:absolute after:-inset-y-2 after:-inset-x-1 after:content-['']"
+                      >
+                        {detailDay.archivedCount} archived
+                      </button>
+                    ) : (
+                      <span>{detailDay.archivedCount} archived</span>
+                    )}
+                  </>
+                )}
               </span>
             ) : (
               <span className="truncate">Includes archived applications</span>
