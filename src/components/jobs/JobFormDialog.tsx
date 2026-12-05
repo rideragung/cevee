@@ -1,6 +1,7 @@
-import { useDeferredValue, useMemo, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
+import { forwardRef, useDeferredValue, useMemo, useRef, useState } from 'react';
+import type { ComponentPropsWithoutRef, FormEvent, ReactNode } from 'react';
 import {
+  IconCalendar as Calendar,
   IconChevronDown as ChevronDown,
   IconCopy as Copy,
   IconExternalLink as ExternalLink,
@@ -43,7 +44,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button, buttonVariants } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Input, type InputProps } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 
@@ -51,7 +52,7 @@ const MANUAL_LOCATION_VALUE = 'manual';
 const fieldGrid = 'grid min-w-0 gap-4 sm:grid-cols-2';
 const fieldControl = 'w-full min-w-0 rounded-[var(--radius)] border border-[color:var(--job-form-input-border)] bg-background px-3 text-base text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-[invalid=true]:border-destructive sm:text-sm';
 const inputClass = cn(fieldControl, 'h-11 py-2 [@media(hover:hover)]:hover:border-muted-foreground');
-const selectClass = cn(inputClass, 'cursor-pointer disabled:cursor-not-allowed disabled:opacity-60');
+const trailingIcon = 'pointer-events-none absolute end-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground';
 const textareaClass = cn(fieldControl, 'block resize-y py-2 placeholder:text-muted-foreground');
 const reducedMotion = 'motion-reduce:data-[state=open]:animate-none motion-reduce:data-[state=closed]:animate-none';
 const footerLayout = 'flex-row flex-wrap justify-end gap-2 sm:space-x-0';
@@ -102,6 +103,28 @@ function getInitialValues(defaultStatus: ActiveJobStatus, job?: JobApplication |
 type FormValues = ReturnType<typeof getInitialValues>;
 type RequiredField = 'company' | 'role';
 type RequiredErrors = Partial<Record<RequiredField, string>>;
+
+const JobSelect = forwardRef<HTMLSelectElement, ComponentPropsWithoutRef<'select'>>(function JobSelect({ className, ...props }, ref) {
+  return (
+    <div className="relative min-w-0">
+      <select
+        {...props}
+        ref={ref}
+        className={cn(inputClass, 'peer cursor-pointer appearance-none pe-11 disabled:cursor-not-allowed disabled:opacity-60 forced-colors:appearance-auto forced-colors:pe-3', className)}
+      />
+      <ChevronDown className={cn(trailingIcon, 'peer-disabled:opacity-60 forced-colors:hidden')} aria-hidden="true" />
+    </div>
+  );
+});
+
+const JobDateInput = forwardRef<HTMLInputElement, Omit<InputProps, 'type'>>(function JobDateInput({ className, ...props }, ref) {
+  return (
+    <div className="relative min-w-0">
+      <Input {...props} ref={ref} type="date" className={cn(inputClass, 'job-form-date-input', className)} />
+      <Calendar className={cn(trailingIcon, 'job-form-date-icon')} aria-hidden="true" />
+    </div>
+  );
+});
 
 function Field({ id, label, hint, error, children }: {
   id: string;
@@ -307,50 +330,44 @@ function JobForm({
                 />
               </Field>
               <Field id="job-status" label="Status">
-                <select
+                <JobSelect
                   id="job-status"
                   name="status"
                   value={values.status}
                   onChange={(event) => updateField('status', event.target.value as FormValues['status'])}
-                  className={selectClass}
                 >
                   {BOARD_JOB_STATUSES.map((status) => <option key={status} value={status}>{JOB_STATUS_LABELS[status]}</option>)}
                   {initialJob?.status === 'archived' && <option value="archived">Archived</option>}
-                </select>
+                </JobSelect>
               </Field>
               <Field id="job-applied-date" label="Applied date">
-                <Input
+                <JobDateInput
                   id="job-applied-date"
                   name="appliedDate"
-                  type="date"
                   value={values.appliedDate}
                   onChange={(event) => updateField('appliedDate', event.target.value)}
-                  className={inputClass}
                 />
               </Field>
               {inProgress && (
                 <>
                   <Field id="job-selection-step" label="Selection step (optional)">
-                    <select
+                    <JobSelect
                       id="job-selection-step"
                       name="progressStage"
                       value={values.progressStage}
                       onChange={(event) => updateField('progressStage', event.target.value as FormValues['progressStage'])}
-                      className={selectClass}
                     >
                       <option value="">No step selected</option>
                       {JOB_PROGRESS_STAGES.map((step) => <option key={step} value={step}>{JOB_PROGRESS_STAGE_LABELS[step]}</option>)}
-                    </select>
+                    </JobSelect>
                   </Field>
                   <Field id="job-interview-date" label="Interview or test date (optional)">
-                    <Input
+                    <JobDateInput
                       ref={dateRef}
                       id="job-interview-date"
                       name="interviewDate"
-                      type="date"
                       value={values.interviewDate}
                       onChange={(event) => updateField('interviewDate', event.target.value)}
-                      className={inputClass}
                     />
                   </Field>
                 </>
@@ -372,10 +389,10 @@ function JobForm({
                 aria-controls="job-details"
                 aria-expanded={detailsOpen}
                 onClick={() => setDetailsOpen((open) => !open)}
-                className={cn('w-full justify-between px-3', staticButton)}
+                className={cn('w-full justify-start ps-3 pe-11', staticButton)}
               >
                 Optional details
-                <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground', detailsOpen && 'rotate-180')} aria-hidden="true" />
+                <ChevronDown className={cn(trailingIcon, 'end-[calc(0.875rem-1px)]', detailsOpen && 'rotate-180')} aria-hidden="true" />
               </Button>
 
               <div id="job-details" hidden={!detailsOpen} className="space-y-6 pt-6">
@@ -401,7 +418,7 @@ function JobForm({
                       />
                     </Field>
                     <Field id="job-platform" label="Job posting platform">
-                      <select
+                      <JobSelect
                         id="job-platform"
                         name="jobPlatform"
                         value={values.jobPlatform}
@@ -411,48 +428,44 @@ function JobForm({
                           setPlatformTouched(Boolean(platform));
                           updateField('jobPlatform', platform);
                         }}
-                        className={selectClass}
                       >
                         <option value="">Not set</option>
                         {JOB_PLATFORMS.map((platform) => <option key={platform} value={platform}>{JOB_PLATFORM_LABELS[platform]}</option>)}
-                      </select>
+                      </JobSelect>
                       <p id="job-platform-detected" role="status" className={cn('text-xs text-muted-foreground', (platformTouched || !values.jobPlatform) && 'sr-only')}>
                         {!platformTouched && values.jobPlatform ? 'Detected from the link' : ''}
                       </p>
                     </Field>
                     <Field id="job-employment-type" label="Employment type">
-                      <select
+                      <JobSelect
                         id="job-employment-type"
                         name="employmentType"
                         value={values.employmentType}
                         onChange={(event) => updateField('employmentType', event.target.value as FormValues['employmentType'])}
-                        className={selectClass}
                       >
                         {EMPLOYMENT_TYPES.map((type) => <option key={type} value={type}>{EMPLOYMENT_TYPE_LABELS[type]}</option>)}
-                      </select>
+                      </JobSelect>
                     </Field>
                     <Field id="job-work-mode" label="Work mode">
-                      <select
+                      <JobSelect
                         id="job-work-mode"
                         name="workMode"
                         value={values.workMode}
                         onChange={(event) => updateField('workMode', event.target.value as FormValues['workMode'])}
-                        className={selectClass}
                       >
                         {WORK_MODES.map((mode) => <option key={mode} value={mode}>{WORK_MODE_LABELS[mode]}</option>)}
-                      </select>
+                      </JobSelect>
                     </Field>
                     <Field id="job-industry" label="Industry">
-                      <select
+                      <JobSelect
                         id="job-industry"
                         name="industry"
                         value={values.industry}
                         onChange={(event) => updateField('industry', event.target.value as FormValues['industry'])}
-                        className={selectClass}
                       >
                         <option value="">Select industry</option>
                         {JOB_INDUSTRIES.map((industry) => <option key={industry} value={industry}>{JOB_INDUSTRY_LABELS[industry]}</option>)}
-                      </select>
+                      </JobSelect>
                     </Field>
                     <Field id="job-salary" label="Salary range">
                       <Input
@@ -465,7 +478,7 @@ function JobForm({
                       />
                     </Field>
                     <Field id="job-province" label="Province">
-                      <select
+                      <JobSelect
                         id="job-province"
                         name="provinceCode"
                         value={values.provinceCode}
@@ -478,12 +491,11 @@ function JobForm({
                             manualLocation: provinceCode === MANUAL_LOCATION_VALUE ? location : previous.manualLocation,
                           }));
                         }}
-                        className={selectClass}
                       >
                         <option value="">Select province</option>
                         {INDONESIA_PROVINCES.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
                         <option value={MANUAL_LOCATION_VALUE}>Outside Indonesia / other</option>
-                      </select>
+                      </JobSelect>
                     </Field>
                     {manualLocation ? (
                       <Field id="job-location" label="Location detail">
@@ -498,17 +510,16 @@ function JobForm({
                       </Field>
                     ) : (
                       <Field id="job-regency" label="City / Regency">
-                        <select
+                        <JobSelect
                           id="job-regency"
                           name="regencyCode"
                           value={values.regencyCode}
                           onChange={(event) => updateField('regencyCode', event.target.value)}
                           disabled={!structuredLocation}
-                          className={selectClass}
                         >
                           <option value="">{structuredLocation ? 'All cities & regencies' : 'Select a province first'}</option>
                           {regencies.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
-                        </select>
+                        </JobSelect>
                       </Field>
                     )}
                     <div role="status" className={cn('sm:col-span-2', !minimumWage && 'sr-only')}>
@@ -538,7 +549,7 @@ function JobForm({
                   <legend className="mb-4 text-base font-semibold">Resume and job description</legend>
                   <div className="space-y-4">
                     <Field id="job-resume" label="Linked resume version" hint={resumes.length === 0 ? 'Create a resume in the Resumes workspace to link it here.' : undefined}>
-                      <select
+                      <JobSelect
                         ref={resumeRef}
                         id="job-resume"
                         name="resumeId"
@@ -548,12 +559,11 @@ function JobForm({
                           updateField('resumeId', event.target.value);
                           setTailorNotice('');
                         }}
-                        className={selectClass}
                       >
                         <option value="">No resume linked</option>
                         {values.resumeId && !linkedResume && <option value={values.resumeId}>Linked resume unavailable</option>}
                         {resumes.map((resume) => <option key={resume.id} value={resume.id}>{resume.title} ({resume.content.header.fullName || 'Unnamed'})</option>)}
-                      </select>
+                      </JobSelect>
                     </Field>
                     {linkedResume && (onTailorResume || onOpenResumeEditor) && (
                       <div className="flex flex-wrap gap-2">

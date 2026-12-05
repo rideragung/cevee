@@ -3,6 +3,35 @@
 @tailwind utilities;
 
 @layer components {
+  .job-form-date-icon {
+    display: none;
+  }
+
+  @media (forced-colors: none) {
+    @supports selector(input::-webkit-calendar-picker-indicator) {
+      .job-form-date-input[type='date'] {
+        padding-inline-end: 2.75rem;
+      }
+
+      /* Keep the native picker target beneath the visible icon. */
+      .job-form-date-input::-webkit-calendar-picker-indicator {
+        position: absolute;
+        inset-block: 0;
+        inset-inline-end: 0;
+        inline-size: 2.75rem;
+        block-size: 100%;
+        margin: 0;
+        padding: 0;
+        opacity: 0;
+        cursor: pointer;
+      }
+
+      .job-form-date-icon {
+        display: block;
+      }
+    }
+  }
+
   .job-board {
     display: grid;
     grid-auto-flow: column;
