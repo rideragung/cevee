@@ -148,7 +148,7 @@ export const JOB_STATUS_CHOICES: readonly { value: string; label: string; status
 ];
 
 export const applicationStatusLabel = (job: JobApplication) => job.status === 'on_progress'
-  ? (job.progressStage ? JOB_PROGRESS_STAGE_LABELS[job.progressStage] : 'Choose status') : JOB_STATUS_LABELS[job.status];
+  ? (job.progressStage ? JOB_PROGRESS_STAGE_LABELS[job.progressStage] : JOB_STATUS_LABELS.on_progress) : JOB_STATUS_LABELS[job.status];
 
 export const EMPLOYMENT_TYPE_LABELS: Record<EmploymentType, string> = {
   full_time: 'Full-time',

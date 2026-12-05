@@ -745,10 +745,12 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
   showArchivedViewRef.current = showArchivedView;
 
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const formTriggerRef = useRef<HTMLElement | null>(null);
   const [focusField, setFocusField] = useState<'resume' | 'schedule'>();
 
   const openEditModal = useCallback(
     (job: JobApplication, field?: 'resume' | 'schedule') => {
+      formTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setFocusField(field);
       setEditingJob(job);
       setDefaultFormStatus(job.status === 'archived' ? 'applied' : job.status);
@@ -1031,6 +1033,7 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
   );
 
   const openCreateModal = useCallback((initialStage: ActiveJobStatus = 'applied') => {
+    formTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setFocusField(undefined);
     setEditingJob(null);
     setDefaultFormStatus(initialStage);
@@ -1269,6 +1272,11 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
 
   const handleCloseFilter = useCallback(() => setIsFilterOpen(false), []);
   const handleCloseForm = useCallback(() => setIsFormOpen(false), []);
+  const restoreFormFocus = useCallback(() => {
+    const trigger = formTriggerRef.current;
+    trigger?.focus();
+    if (!trigger || document.activeElement !== trigger) headingRef.current?.focus();
+  }, []);
   const handleClearPeriod = useCallback(() => setPeriodFilter(null), []);
   const handleResetFiltersOnly = useCallback(() => {
     setFilters(DEFAULT_JOB_FILTERS);
@@ -2081,6 +2089,7 @@ export const JobTrackerView: React.FC<JobTrackerViewProps> = ({
       <JobFormDialog
         isOpen={isFormOpen}
         onClose={handleCloseForm}
+        onRestoreFocus={restoreFormFocus}
         initialJob={editingJob}
         defaultStatus={defaultFormStatus}
         focusField={focusField}
